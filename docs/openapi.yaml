@@ -642,6 +642,11 @@ paths:
         repond `404` + `replay_indisponible` si rien n'est servi (certaines chaines annoncent un
         replay vide), si le programme est trop ancien ou pas encore diffuse.
 
+        **Contenu refuse par le fournisseur** : quand il repond une page d'erreur (200, `text/html`,
+        sans longueur) au lieu du fichier, `GET` et `HEAD` repondent `502` + `contenu_indisponible`
+        avec `Retry-After` (souvent passager) ; le `HEAD` d'un flux fabrique ouvre la source pour le
+        savoir.
+
         **Mode et duree lisibles par le client** : un `<video>` ne voit ni le statut d'erreur ni les
         en-tetes. L'interface envoie donc d'abord `HEAD /vod/{id}` : meme statut que `GET` (401, 404,
         415, 503 + `Retry-After`...), memes en-tetes, aucun octet de video, aucun ffmpeg lance. Sur

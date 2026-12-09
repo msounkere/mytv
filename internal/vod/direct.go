@@ -167,6 +167,9 @@ func verifierReponse(rep *http.Response, p plage) (debut, fin, total int64, err 
 	refus := func(raison string) (int64, int64, int64, error) {
 		return 0, 0, 0, fmt.Errorf("%w : %s", ErrReponseAmont, raison)
 	}
+	if pageErreurFournisseur(rep) {
+		return 0, 0, 0, fmt.Errorf("%w : page d'erreur au lieu du fichier", domain.ErrContenuIndisponible)
+	}
 	if rep.Header.Get("Content-Encoding") != "" && rep.Header.Get("Content-Encoding") != "identity" {
 		return refus("corps encode")
 	}
@@ -372,4 +375,10 @@ func typeContenu(extension string, brut bool) string {
 		return "video/mp2t"
 	}
 	return "application/octet-stream"
+}
+
+// pageErreurFournisseur : une page HTML a la place d'un fichier video (le fournisseur refuse le
+// contenu ; essai reel du 09/12 : 200, text/html, chunked, 0 octet, X-Error-Cache).
+func pageErreurFournisseur(rep *http.Response) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(rep.Header.Get("Content-Type"))), "text/html")
 }

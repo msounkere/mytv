@@ -66,7 +66,7 @@ func StatutHTTP(err error) int {
 		return http.StatusUnsupportedMediaType
 	case errors.Is(err, domain.ErrPlaceIndisponible), errors.Is(err, domain.ErrRefuseConnexions), errors.Is(err, remux.ErrSaturation):
 		return http.StatusServiceUnavailable
-	case errors.Is(err, domain.ErrRefuseIP), errors.Is(err, domain.ErrIdentifiants), errors.Is(err, domain.ErrAmont),
+	case errors.Is(err, domain.ErrRefuseIP), errors.Is(err, domain.ErrIdentifiants), errors.Is(err, domain.ErrAmont), errors.Is(err, domain.ErrContenuIndisponible),
 		errors.Is(err, ErrReponseAmont), errors.Is(err, ErrCoupure), errors.Is(err, context.DeadlineExceeded):
 		return http.StatusBadGateway
 	}

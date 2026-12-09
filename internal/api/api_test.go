@@ -736,6 +736,18 @@ func TestReplayIndisponibleCodeExplicite(t *testing.T) {
 	}
 }
 
+// Page d'erreur du fournisseur a la place du fichier : 502 « contenu_indisponible » avec
+// Retry-After, pas « format non lisible » ni « erreur interne » (MobLand S01E08, 09/12).
+func TestContenuIndisponibleCodeExplicite(t *testing.T) {
+	b := nouveauBanc(t, nil)
+	c := b.connecte("alice", false)
+	b.lecture.err = fmt.Errorf("%w : page d'erreur au lieu du fichier", domain.ErrContenuIndisponible)
+	rec := b.requete("GET", "/api/v1/vod/iptva:1276583.mp4", "", avec(c))
+	if rec.Code != 502 || !strings.Contains(rec.Body.String(), `"contenu_indisponible"`) || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("%d %q %s", rec.Code, rec.Header().Get("Retry-After"), rec.Body)
+	}
+}
+
 func TestLectureVODIdentifieLaSession(t *testing.T) {
 	b := nouveauBanc(t, nil)
 	c := b.connecte("alice", false)

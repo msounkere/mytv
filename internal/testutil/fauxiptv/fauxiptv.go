@@ -139,6 +139,9 @@ type Panne struct {
 	Coupure bool
 	// CorpsVide : repond 200 avec un corps vide.
 	CorpsVide bool
+	// PageErreur : repond comme le vrai fournisseur qui refuse un contenu (essai du 09/12) :
+	// 200, text/html, X-Error-Cache, corps vide en chunked (sans Content-Length).
+	PageErreur bool
 	// IgnorerRange : repond 200 et le fichier ENTIER a une requete avec Range (un
 	// fournisseur ou un cache mal configure) ; un client qui reprend une lecture
 	// doit le refuser plutot que de recoller des octets du mauvais endroit.
@@ -590,6 +593,14 @@ func (f *Faux) appliquerPannes(w http.ResponseWriter, r *http.Request, cible Cib
 		return true, false
 	case choisie.CorpsVide:
 		w.WriteHeader(http.StatusOK)
+		return true, false
+	case choisie.PageErreur:
+		w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+		w.Header().Set("X-Error-Cache", "MISS")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush() // chunked, sans longueur
+		}
 		return true, false
 	case choisie.IgnorerRange:
 		r.Header.Del("Range")

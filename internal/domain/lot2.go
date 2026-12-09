@@ -281,6 +281,11 @@ func ReplayPossible(jours int, debut, maintenant time.Time) bool {
 // ancien ou pas encore diffuse, ou fournisseur qui ne sert rien). 404, code replay_indisponible.
 var ErrReplayIndisponible = errors.New("replay indisponible")
 
+// ErrContenuIndisponible : le fournisseur repond a un film ou un episode par une page d'erreur
+// (200, text/html vide, « X-Error-Cache ») au lieu du fichier. Il l'a souvent servi la veille : ce
+// n'est ni un format illisible ni une panne de mytv (MobLand S01E08, 09/12).
+var ErrContenuIndisponible = errors.New("contenu indisponible chez le fournisseur")
+
 // FournisseurVOD est implemente par les Fournisseur qui servent films et series.
 // Les URL sont construites ICI a partir d'identifiants du catalogue : aucune URL
 // fournie par un utilisateur n'atteint le fournisseur ni ffmpeg.

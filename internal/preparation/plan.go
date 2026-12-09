@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"mytv/internal/domain"
 )
@@ -245,6 +246,9 @@ func (m *Moteur) saisonsDe(ctx context.Context, serie domain.ContenuID) ([]domai
 	return saisons, nil
 }
 
+// graceVu : delai entre la derniere lecture d'un fichier prepare et son effacement une fois vu.
+const graceVu = 12 * time.Hour
+
 // appliquer reporte le plan sur l'index : chaque voulu a une entree (attente s'il est
 // nouveau), les autres ne sont plus demandes ; ceux qui ont ete vus sont effaces tout de
 // suite (modele Netflix : l'episode vu laisse la place au suivant).
@@ -266,6 +270,11 @@ func (m *Moteur) appliquer(p *plan) {
 	}
 	for id, e := range m.index {
 		if e.demande || !e.vu || e.enLecture > 0 {
+			continue
+		}
+		if !e.LuLe.IsZero() && m.now().Sub(e.LuLe) < graceVu {
+			// Lu recemment : garde le temps de s'assurer que c'etait la vraie fin (une
+			// reprise, un retour en arriere, une fin prise par erreur le relisent du disque).
 			continue
 		}
 		m.log.Info("preparation : contenu vu, fichier efface", "contenu", string(id), "octets", e.Octets)

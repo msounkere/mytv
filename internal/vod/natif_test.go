@@ -2,6 +2,7 @@ package vod
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"testing"
@@ -86,5 +87,39 @@ func TestClientNatifRepriseEnMKV(t *testing.T) {
 	}
 	if len(b.sondeur.appels) != 0 {
 		t.Errorf("sonde appelee : %v", b.sondeur.appels)
+	}
+}
+
+// Le fournisseur repond une page d'erreur (200, text/html, sans longueur) au lieu du fichier :
+// ErrContenuIndisponible (502), ni « format non lisible » ni erreur interne ; aucun ffmpeg.
+func TestPageDErreurDuFournisseur(t *testing.T) {
+	for _, client := range []string{"", ClientNatif} {
+		b := nouveauBanc(t, fauxiptv.Options{}, nil)
+		b.faux.Programmer(fauxiptv.Panne{Cible: fauxiptv.CibleFilm, PageErreur: true, Fois: 10})
+		rep, _ := b.getCast("iptva:2002", "s1", client)
+		err := b.derniereErreur()
+		if rep.StatusCode != 502 || !errors.Is(err, domain.ErrContenuIndisponible) {
+			t.Errorf("client %q : statut %d, erreur %v", client, rep.StatusCode, err)
+		}
+	}
+}
+
+// Le HEAD (ce que lit l'interface) dit la meme chose que le GET quand le fournisseur sert une
+// page d'erreur, meme si la sonde du film est deja en memoire.
+func TestHEADVoitLaPageDErreurDuFournisseur(t *testing.T) {
+	b := nouveauBanc(t, fauxiptv.Options{}, nil)
+	if rep, _ := b.getCast("iptva:2002", "s1", ""); rep.StatusCode != 200 {
+		t.Fatalf("premiere lecture : %d", rep.StatusCode)
+	}
+	b.faux.Programmer(fauxiptv.Panne{Cible: fauxiptv.CibleFilm, PageErreur: true, Fois: 10})
+	req, _ := http.NewRequest("HEAD", b.http.URL+"/?id=iptva:2002", nil)
+	req.Header.Set("X-Session", "s1")
+	rep, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep.Body.Close()
+	if rep.StatusCode != 502 || !errors.Is(b.derniereErreur(), domain.ErrContenuIndisponible) {
+		t.Errorf("HEAD : %d", rep.StatusCode)
 	}
 }

@@ -32,6 +32,10 @@ type entree struct {
 	// transitoires consecutives, qui fixent le recul (15 min, 30 min, 1 h, 2 h, 4 h).
 	Reessai time.Time `json:"reessai,omitzero"`
 	Echecs  int       `json:"echecs,omitempty"`
+	// LuLe : derniere lecture du fichier prepare (debut ou fin). Un fichier « vu » n'est efface
+	// que graceVu apres : une coupure prise pour la fin de l'episode le marquait vu en pleine
+	// lecture, et le fichier disparaissait sous le lecteur (MobLand S01E08, 09/12).
+	LuLe time.Time `json:"lu_le,omitzero"`
 
 	demande     bool // voulu par la derniere planification
 	priorite    int  // rang dans le plan (0 = le plus urgent) ; sans objet si !demande

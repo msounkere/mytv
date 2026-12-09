@@ -182,6 +182,12 @@ func (m *Moteur) ouvrir(ctx context.Context, f domain.Fournisseur, url string, d
 		rep.Body.Close()
 		return nil, 0, fmt.Errorf("%w : %s", errReponse, raison)
 	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rep.Header.Get("Content-Type"))), "text/html") {
+		// Page d'erreur du fournisseur au lieu du fichier : souvent passager (episode servi la
+		// veille, refuse le lendemain) : echec TRANSITOIRE, retente plus tard, jamais abandonne.
+		rep.Body.Close()
+		return nil, 0, fmt.Errorf("%w : page d'erreur au lieu du fichier", domain.ErrContenuIndisponible)
+	}
 	if ce := rep.Header.Get("Content-Encoding"); ce != "" && ce != "identity" {
 		return refus("corps encode")
 	}

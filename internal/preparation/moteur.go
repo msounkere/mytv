@@ -403,11 +403,13 @@ func (m *Moteur) Pret(id domain.ContenuID) (chemin string, liberer func(), ok bo
 		return "", nil, false
 	}
 	e.enLecture++
+	e.LuLe = m.now()
 	var une sync.Once
 	return chemin, func() {
 		une.Do(func() {
 			m.mu.Lock()
 			e.enLecture--
+			e.LuLe = m.now()
 			m.mu.Unlock()
 		})
 	}, true

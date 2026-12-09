@@ -382,3 +382,62 @@ func TestCA5_SeuilVuUnique(t *testing.T) {
 		t.Error("film a 89 % termine")
 	}
 }
+
+// Un fichier lu puis marque « vu » reste graceVu apres sa derniere lecture : une coupure prise
+// pour la fin d'un episode le marquait vu en pleine lecture et il disparaissait sous le lecteur
+// (MobLand S01E08, 09/12). Passe le delai, il est efface comme avant.
+func TestFichierVuGardeApresSaDerniereLecture(t *testing.T) {
+	b := nouveauBanc(t, fauxiptv.Options{}, nil, nil)
+	h := nouvelleHorloge()
+	b.horloge = h.maintenant
+	m := b.moteur(b.m.r)
+	ctx := context.Background()
+	b.liste.AjouterAVoir(ctx, "p1", domain.ElementAVoir{Contenu: "iptva:2001"})
+	m.cycle(ctx)
+	if !m.EstPret("iptva:2001") {
+		t.Fatal("2001 pas pret")
+	}
+	_, liberer, ok := m.Pret("iptva:2001")
+	if !ok {
+		t.Fatal("Pret")
+	}
+	h.avancer(30 * time.Minute)
+	liberer()
+	b.etat.vu("p1", "iptva:2001", "")
+	m.cycle(ctx)
+	if !m.EstPret("iptva:2001") {
+		t.Fatal("fichier vu efface aussitot apres sa lecture")
+	}
+	h.avancer(graceVu - time.Minute)
+	m.cycle(ctx)
+	if !m.EstPret("iptva:2001") {
+		t.Fatal("fichier vu efface avant la fin du delai")
+	}
+	h.avancer(2 * time.Minute)
+	m.cycle(ctx)
+	if m.EstPret("iptva:2001") {
+		t.Errorf("fichier vu toujours la apres le delai : %+v", m.Fichiers())
+	}
+}
+
+// Une page d'erreur du fournisseur (200, text/html) a la place du fichier est un echec
+// TRANSITOIRE : retente plus tard, jamais abandonne (le fournisseur sert souvent de nouveau).
+func TestPageDErreurDuFournisseurEstTransitoire(t *testing.T) {
+	b := nouveauBanc(t, fauxiptv.Options{}, nil, nil)
+	h := nouvelleHorloge()
+	b.horloge = h.maintenant
+	m := b.moteur(b.m.r)
+	ctx := context.Background()
+	b.liste.AjouterAVoir(ctx, "p1", domain.ElementAVoir{Contenu: "iptva:2001"})
+	b.faux.Programmer(fauxiptv.Panne{Cible: fauxiptv.CibleFilm, PageErreur: true, Fois: 1})
+	m.cycle(ctx)
+	f := detailDe(m, "iptva:2001")
+	if f.Etat != domain.PreparationEchec || f.Reessai.IsZero() {
+		t.Fatalf("page d'erreur : %+v (attendu echec transitoire avec reessai)", f)
+	}
+	h.avancer(16 * time.Minute)
+	m.cycle(ctx)
+	if !m.EstPret("iptva:2001") {
+		t.Errorf("pas pret apres la nouvelle tentative : %+v", detailDe(m, "iptva:2001"))
+	}
+}

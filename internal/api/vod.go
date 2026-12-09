@@ -55,6 +55,13 @@ func (a *API) lire(w http.ResponseWriter, req *http.Request, session string) {
 		erreur(w, http.StatusNotFound, "replay_indisponible", "replay indisponible pour ce programme")
 		return
 	}
+	if errors.Is(err, domain.ErrContenuIndisponible) {
+		// Page d'erreur du fournisseur a la place du fichier : ni « format non lisible » ni
+		// « erreur interne ». Souvent passager (servi la veille) : reessayer plus tard.
+		w.Header().Set("Retry-After", "300")
+		erreur(w, http.StatusBadGateway, "contenu_indisponible", "le fournisseur ne sert pas ce contenu pour l'instant")
+		return
+	}
 	if errors.Is(err, domain.ErrNonLisible) {
 		// Le code et le message precis (HEVC...) viennent de l'erreur quand elle les porte :
 		// l'interface peut alors proposer autre chose qu'un echec generique.

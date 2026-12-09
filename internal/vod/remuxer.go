@@ -37,6 +37,18 @@ func (s *Service) remuxer(ctx context.Context, w http.ResponseWriter, req *http.
 		info.poser(h)
 	}
 	if req.Method == http.MethodHead {
+		if !info.local && !info.replay {
+			// Le HEAD est ce que lit l'interface (un <video> ne voit pas les erreurs). Un flux
+			// fabrique ne demande rien au fournisseur au HEAD, et la sonde peut venir du cache :
+			// une page d'erreur du fournisseur passait pour un 200, puis le lecteur concluait a un
+			// « format non lisible » (09/12). Une ouverture, aussitot refermee. (Le relais direct,
+			// lui, demande deja un octet.)
+			rc, err := src(ctx, 0)
+			if err != nil {
+				return err
+			}
+			rc.Close()
+		}
 		entetes()
 		w.WriteHeader(http.StatusOK)
 		return nil
