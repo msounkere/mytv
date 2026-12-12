@@ -126,9 +126,10 @@ func (c capacitesHLS) String() string {
 }
 
 // deciderHLS juge une sonde pour un lecteur HLS d'Apple (Safari, iOS, recepteur AirPlay). Le
-// fMP4 HLS porte la video h264, ou HEVC si l'appareil l'annonce ; l'audio AAC, ou AC3/EAC3 si
-// l'appareil l'annonce (le son multicanal arrive alors intact au televiseur). Tout le reste de
-// l'audio est converti en AAC. Une video que l'appareil ne lit pas reste refusee comme ailleurs.
+// fMP4 HLS porte la video h264, ou HEVC si l'appareil l'annonce, et toujours un son AAC : tout
+// autre audio (AC3, EAC3, DTS...) est converti. Les recommandations HLS d'Apple exigent une piste
+// AAC, et Safari sur iPhone annonce « probably » pour ec-3 mais echoue ensuite au decodage
+// (« Media failed to decode », iOS 18.7, 12/12/2026) : on ne se fie donc pas a canPlayType. Une video que l'appareil ne lit pas reste refusee comme ailleurs.
 // Le mode n'est jamais « direct » : la sortie est toujours une conversion HLS.
 func deciderHLS(c capacitesHLS) domain.Decideur {
 	return func(s *domain.Sonde) (domain.Decision, error) {
@@ -140,8 +141,7 @@ func deciderHLS(c capacitesHLS) domain.Decideur {
 		if video == "" && audio == "" || video != "" && !(video == "h264" || video == "avc1" || hevc && c.hevc) {
 			return remux.Decider(s) // le refus habituel, avec son code (HEVC...)
 		}
-		copie := audio == "" || audio == "aac" || audio == "eac3" && c.eac3 || audio == "ac3" && c.ac3
-		if !copie {
+		if audio != "" && audio != "aac" {
 			return domain.Decision{Mode: domain.ModeAudioConverti,
 				Raison: fmt.Sprintf("HLS : video %s recopiee, audio %s converti en aac", nomOuAucun(video), audio)}, nil
 		}

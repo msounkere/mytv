@@ -28,13 +28,14 @@ func TestDeciderHLS(t *testing.T) {
 	}{
 		{"h264 aac", "h264", "aac", capacitesHLS{}, domain.ModeRemux, false},
 		{"eac3 sans capacite", "h264", "eac3", capacitesHLS{}, domain.ModeAudioConverti, false},
-		{"eac3 annonce", "h264", "eac3", capacitesHLS{eac3: true}, domain.ModeRemux, false},
-		{"ac3 annonce", "h264", "ac3", capacitesHLS{ac3: true}, domain.ModeRemux, false},
+		{"eac3 annonce mais converti", "h264", "eac3", capacitesHLS{eac3: true}, domain.ModeAudioConverti, false},
+		{"ac3 annonce mais converti", "h264", "ac3", capacitesHLS{ac3: true}, domain.ModeAudioConverti, false},
 		{"ac3 avec eac3 seul", "h264", "ac3", capacitesHLS{eac3: true}, domain.ModeAudioConverti, false},
 		{"mp3 converti", "h264", "mp3", capacitesHLS{}, domain.ModeAudioConverti, false},
 		{"dts converti", "h264", "dts", capacitesHLS{eac3: true, ac3: true}, domain.ModeAudioConverti, false},
 		{"hevc refuse", "hevc", "aac", capacitesHLS{}, "", true},
-		{"hevc annonce", "hevc", "eac3", capacitesHLS{hevc: true, eac3: true}, domain.ModeRemux, false},
+		{"hevc annonce", "hevc", "eac3", capacitesHLS{hevc: true, eac3: true}, domain.ModeAudioConverti, false},
+		{"hevc aac recopie", "hevc", "aac", capacitesHLS{hevc: true}, domain.ModeRemux, false},
 		{"vp9 refuse", "vp9", "aac", capacitesHLS{hevc: true}, "", true},
 		{"audio seul", "", "aac", capacitesHLS{}, domain.ModeRemux, false},
 	}
@@ -201,7 +202,7 @@ func TestHLSFilmConvertiPourSafari(t *testing.T) {
 	}
 }
 
-// Les capacites annoncees changent la conversion (AC3 recopie pour un televiseur qui le lit) ;
+// D'autres capacites annoncees font une autre lecture (l'AC3 reste converti en AAC) ;
 // une autre lecture de la session (ici un film en progressif) arrete la lecture HLS : dossier
 // efface, segments refuses.
 func TestHLSRemplaceeParUneAutreLecture(t *testing.T) {
@@ -216,7 +217,7 @@ func TestHLSRemplaceeParUneAutreLecture(t *testing.T) {
 	premier := b.svc.sessionHLSDe(cleSession("iptva", "s1")).dossier
 
 	rep, _ = requeteHLS(t, srv, "/hls/index.m3u8?id=iptva:2002&cap=ac3")
-	if rep.StatusCode != 200 || rep.Header.Get("X-Mytv-Mode") != "remux" {
+	if rep.StatusCode != 200 || rep.Header.Get("X-Mytv-Mode") != "audio" {
 		t.Fatalf("AC3 annonce : %d %s", rep.StatusCode, rep.Header.Get("X-Mytv-Mode"))
 	}
 	attendre(t, func() bool { _, err := os.Stat(premier); return os.IsNotExist(err) }, "dossier de la premiere lecture efface")
