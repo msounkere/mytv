@@ -737,11 +737,16 @@ func TestArgumentsHLS(t *testing.T) {
 			t.Errorf("dossier %q accepte", d)
 		}
 	}
+	h, _ := Arguments(domain.TacheRemux{Source: sourceOctets("x"), Mode: domain.ModeRemux, AudioAAC: true, HLS: "/x"}, urlLocaleTest)
+	if l := strings.Join(h, " "); strings.Contains(l, "aac_adtstoasc") || strings.Contains(l, "fmp4") ||
+		!strings.HasSuffix(l, "-hls_segment_type mpegts -hls_flags independent_segments+temp_file -hls_segment_filename /x/seg%05d.ts /x/index.m3u8") {
+		t.Errorf("h264 en MPEG-TS : %s", l)
+	}
 	if _, err := Arguments(domain.TacheRemux{Source: sourceOctets("x"), Mode: domain.ModeRemux, HLS: "/x", Matroska: true}, urlLocaleTest); err == nil {
 		t.Error("HLS et MKV acceptes ensemble")
 	}
 	e, err := ArgumentsEco(domain.TacheRemux{Source: sourceOctets("x"), Mode: domain.ModeRemux, HLS: "/x"}, urlLocaleTest, CibleEco{Hauteur: 480, DebitKbps: 1200})
-	if err != nil || !strings.HasSuffix(strings.Join(e, " "), "/x/index.m3u8") || !strings.Contains(strings.Join(e, " "), "libx264") {
+	if err != nil || !strings.HasSuffix(strings.Join(e, " "), "/x/seg%05d.ts /x/index.m3u8") || !strings.Contains(strings.Join(e, " "), "libx264") {
 		t.Errorf("eco HLS : %v %v", e, err)
 	}
 }

@@ -127,7 +127,7 @@ func ressourceDuChemin(chemin string) (string, bool) {
 }
 
 // reFichierHLS : les fichiers d'une lecture HLS de film (vod.ServirHLS les verifie aussi).
-var reFichierHLS = regexp.MustCompile(`^(index\.m3u8|init\.mp4|seg[0-9]{5}\.m4s)$`)
+var reFichierHLS = regexp.MustCompile(`^(index\.m3u8|init\.mp4|seg[0-9]{5}\.(m4s|ts))$`)
 
 // validerParametresCast : la chaine est recopiee TELLE QUELLE dans le lien, apres controle
 // (parametres de lecture connus, valeurs sans caractere de structure d'URL).

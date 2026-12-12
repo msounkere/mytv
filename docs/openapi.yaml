@@ -1031,10 +1031,11 @@ paths:
         `fichier` = `index.m3u8` : playlist de type EVENT (elle grandit jusqu'a `#EXT-X-ENDLIST`), servie
         des que le premier segment existe (`application/vnd.apple.mpegurl`, `X-Mytv-Mode`, `X-Mytv-Duree`).
         Parametres `t` (position de depart, secondes), `qualite`, `cap` comme `/vod/{id}`. `cap` est
-        respecte ici : `hevc` laisse passer une video HEVC (etiquetee hvc1), `eac3`/`ac3` recopient ce son
-        au lieu de le convertir en AAC ; tout autre son est converti en AAC. La meme playlist relue
+        respecte ici : `hevc` laisse passer une video HEVC (etiquetee hvc1) ; le son est toujours AAC
+        (recopie s'il l'est deja, converti sinon : Safari sur iPhone echoue sur l'EAC3). La meme playlist relue
         (memes parametres) reutilise la conversion en cours ; d'autres parametres en demarrent une autre.
-        `init.mp4` et `segNNNNN.m4s` : segments mp4 fragmentes (`video/mp4`, `video/iso.segment`), servis
+        `segNNNNN.ts` : segments MPEG-TS (`video/mp2t`) pour le H.264 ; `init.mp4` et `segNNNNN.m4s` :
+        segments mp4 fragmentes (`video/mp4`, `video/iso.segment`) pour le HEVC. Servis
         comme des fichiers (Range, `206`, Content-Length, If-Range). Les adresses de la playlist sont
         relatives : sous un lien signe (`/cast/{jeton}/vod/{id}/hls/...`), les segments restent signes.
         Une conversion tient la place du fournisseur (bail de la session) jusqu'a ce que tout soit
@@ -1044,7 +1045,7 @@ paths:
       security: [{ session: [] }, { local: [] }]
       parameters:
         - { $ref: "#/components/parameters/ContenuID" }
-        - { name: fichier, in: path, required: true, schema: { type: string, pattern: '^(index\.m3u8|init\.mp4|seg[0-9]{5}\.m4s)$' } }
+        - { name: fichier, in: path, required: true, schema: { type: string, pattern: '^(index\.m3u8|init\.mp4|seg[0-9]{5}\.(m4s|ts))$' } }
         - { name: t, in: query, required: false, schema: { type: number, minimum: 0, maximum: 259200 } }
         - { name: qualite, in: query, required: false, schema: { type: string, enum: [auto, eco] } }
         - { name: cap, in: query, required: false, description: "Capacites de l'appareil : `hevc`, `eac3`, `ac3`, separees par des virgules", schema: { type: string } }

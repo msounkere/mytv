@@ -12,7 +12,7 @@ func TestCastCheminsHLS(t *testing.T) {
 	if _, _, ok := ressourceCast(Prefixe + "/vod/iptva:1/hls/seg00000.m4s"); ok {
 		t.Error("un lien ne s'emet que pour la playlist")
 	}
-	for _, chemin := range []string{"vod/iptva:1/hls/index.m3u8", "vod/iptva:1/hls/init.mp4", "vod/iptva:1/hls/seg00042.m4s", "vod/iptva:1"} {
+	for _, chemin := range []string{"vod/iptva:1/hls/index.m3u8", "vod/iptva:1/hls/init.mp4", "vod/iptva:1/hls/seg00042.m4s", "vod/iptva:1/hls/seg00042.ts", "vod/iptva:1"} {
 		if r, ok := ressourceDuChemin(chemin); !ok || r != "vod:iptva:1" {
 			t.Errorf("%s : %q %v", chemin, r, ok)
 		}

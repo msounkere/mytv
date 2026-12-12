@@ -1,7 +1,6 @@
 package vod
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"net/http"
@@ -140,9 +139,10 @@ func filmMKVAC3(t *testing.T) []byte {
 }
 
 // Le cas de l'iPhone : un MKV h264 + AC3, illisible tel quel, est servi en HLS conforme a ce
-// qu'exige Safari. Playlist EVENT avec segment d'initialisation ; segments servis comme de vrais
-// fichiers : la sonde « Range: bytes=0-1 » de Safari recoit 206 et Content-Range. La playlist
-// relue reutilise la meme conversion ; le bail est rendu des que tout est converti.
+// qu'exige Safari. Playlist EVENT, segments MPEG-TS (le fMP4 d'un h264 recopie echouait sur
+// iPhone) ; segments servis comme de vrais fichiers : la sonde « Range: bytes=0-1 » de Safari
+// recoit 206 et Content-Range. La playlist relue reutilise la meme conversion ; le bail est
+// rendu des que tout est converti.
 func TestHLSFilmConvertiPourSafari(t *testing.T) {
 	if testing.Short() {
 		t.Skip("-short")
@@ -157,29 +157,25 @@ func TestHLSFilmConvertiPourSafari(t *testing.T) {
 	if !strings.HasPrefix(texte, "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n") {
 		t.Errorf("EXT-X-START absent : un lecteur commencerait a la fin de ce qui est converti\n%s", texte)
 	}
-	if !strings.Contains(texte, "#EXT-X-PLAYLIST-TYPE:EVENT") || !strings.Contains(texte, `#EXT-X-MAP:URI="init.mp4"`) ||
-		!strings.Contains(texte, "seg00000.m4s") {
+	if !strings.Contains(texte, "#EXT-X-PLAYLIST-TYPE:EVENT") || strings.Contains(texte, "#EXT-X-MAP") ||
+		!strings.Contains(texte, "seg00000.ts") {
 		t.Fatalf("playlist inattendue :\n%s", texte)
 	}
 	if rep.Header.Get("X-Mytv-Mode") != "audio" || rep.Header.Get("X-Mytv-Duree") != "12" {
 		t.Errorf("en-tetes : mode %q duree %q", rep.Header.Get("X-Mytv-Mode"), rep.Header.Get("X-Mytv-Duree"))
 	}
 
-	// La sonde de Safari sur le segment d'initialisation.
-	rep, deux := requeteHLS(t, srv, "/hls/init.mp4?id=iptva:2002", "Range", "bytes=0-1")
+	// La sonde de Safari sur le premier segment.
+	rep, deux := requeteHLS(t, srv, "/hls/seg00000.ts?id=iptva:2002", "Range", "bytes=0-1")
 	if rep.StatusCode != http.StatusPartialContent || len(deux) != 2 || !strings.HasPrefix(rep.Header.Get("Content-Range"), "bytes 0-1/") {
-		t.Fatalf("init.mp4 avec Range : %d %v (%d octets)", rep.StatusCode, rep.Header, len(deux))
+		t.Fatalf("segment avec Range : %d %v (%d octets)", rep.StatusCode, rep.Header, len(deux))
 	}
-	rep, init := requeteHLS(t, srv, "/hls/init.mp4?id=iptva:2002")
-	if rep.StatusCode != 200 || rep.Header.Get("Content-Type") != "video/mp4" || string(init[4:8]) != "ftyp" || rep.Header.Get("Accept-Ranges") != "bytes" {
-		t.Fatalf("init.mp4 : %d %v", rep.StatusCode, rep.Header)
-	}
-	rep, seg := requeteHLS(t, srv, "/hls/seg00000.m4s?id=iptva:2002")
-	if rep.StatusCode != 200 || rep.Header.Get("Content-Type") != "video/iso.segment" || len(seg) < 1000 {
+	rep, seg := requeteHLS(t, srv, "/hls/seg00000.ts?id=iptva:2002")
+	if rep.StatusCode != 200 || rep.Header.Get("Content-Type") != "video/mp2t" || len(seg) < 1000 || rep.Header.Get("Accept-Ranges") != "bytes" {
 		t.Fatalf("segment : %d %v (%d octets)", rep.StatusCode, rep.Header, len(seg))
 	}
-	if !bytes.Contains(seg, []byte("moof")) {
-		t.Error("le segment n'est pas du mp4 fragmente")
+	if seg[0] != 0x47 || seg[188] != 0x47 {
+		t.Error("le segment n'est pas du MPEG-TS")
 	}
 
 	// La playlist relue (un lecteur la relit toutes les quelques secondes) : meme conversion.
@@ -194,7 +190,7 @@ func TestHLSFilmConvertiPourSafari(t *testing.T) {
 	attendre(t, func() bool { return lanceur.EnCours() == 0 }, "ffmpeg termine")
 
 	// Segment inconnu : 404 ; nom hors liste : 404 sans toucher au disque.
-	if rep, _ := requeteHLS(t, srv, "/hls/seg09999.m4s?id=iptva:2002"); rep.StatusCode != 404 {
+	if rep, _ := requeteHLS(t, srv, "/hls/seg09999.ts?id=iptva:2002"); rep.StatusCode != 404 {
 		t.Errorf("segment absent : %d", rep.StatusCode)
 	}
 	if rep, _ := requeteHLS(t, srv, "/hls/..%2Fsecret?id=iptva:2002"); rep.StatusCode != 404 {
@@ -229,7 +225,7 @@ func TestHLSRemplaceeParUneAutreLecture(t *testing.T) {
 		t.Fatalf("film progressif : %d", rep.StatusCode)
 	}
 	attendre(t, func() bool { _, err := os.Stat(second); return os.IsNotExist(err) }, "lecture HLS arretee par l'autre film")
-	if rep, _ := requeteHLS(t, srv, "/hls/seg00000.m4s?id=iptva:2002"); rep.StatusCode != 404 {
+	if rep, _ := requeteHLS(t, srv, "/hls/seg00000.ts?id=iptva:2002"); rep.StatusCode != 404 {
 		t.Errorf("segment d'une lecture arretee : %d", rep.StatusCode)
 	}
 }

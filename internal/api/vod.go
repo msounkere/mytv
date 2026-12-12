@@ -21,7 +21,7 @@ type LecteurHLS interface {
 	ServirHLS(w http.ResponseWriter, req *http.Request, session string, id domain.ContenuID, fichier string) error
 }
 
-// lireHLS : GET /vod/{id}/hls/{fichier} (index.m3u8, init.mp4, segNNNNN.m4s).
+// lireHLS : GET /vod/{id}/hls/{fichier} (index.m3u8, segNNNNN.ts ; init.mp4, segNNNNN.m4s en HEVC).
 func (a *API) lireHLS(w http.ResponseWriter, req *http.Request, session string) {
 	l, ok := a.opt.Lecture.(LecteurHLS)
 	if a.opt.Lecture == nil || !ok {

@@ -62,7 +62,7 @@ const (
 )
 
 // reFichierHLS : les seuls noms servis depuis le dossier d'une session.
-var reFichierHLS = regexp.MustCompile(`^(index\.m3u8|init\.mp4|seg[0-9]{5}\.m4s)$`)
+var reFichierHLS = regexp.MustCompile(`^(index\.m3u8|init\.mp4|seg[0-9]{5}\.(m4s|ts))$`)
 
 // sessionHLS : une conversion HLS en cours ou terminee.
 type sessionHLS struct {
@@ -472,6 +472,9 @@ func (s *Service) servirFichierHLS(w http.ResponseWriter, req *http.Request, h *
 			}
 			en := w.Header()
 			en.Set("Content-Type", "video/iso.segment")
+			if strings.HasSuffix(fichier, ".ts") {
+				en.Set("Content-Type", "video/mp2t")
+			}
 			if fichier == remux.NomInitHLS {
 				en.Set("Content-Type", "video/mp4")
 			}

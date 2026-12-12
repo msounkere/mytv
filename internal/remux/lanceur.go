@@ -117,11 +117,11 @@ func Arguments(t domain.TacheRemux, urlLocale string) ([]string, error) {
 		a = append(a, "-c:a", "aac", "-b:a", "192k", "-ac", "2")
 	} else {
 		a = append(a, "-c:a", "copy")
-		if t.AudioAAC {
+		if t.AudioAAC && (t.HLS == "" || t.HEVC) { // le MPEG-TS garde l'ADTS
 			a = append(a, "-bsf:a", "aac_adtstoasc")
 		}
 	}
-	return append(a, sortieFilm(t)...), nil
+	return append(a, sortieFilm(t, t.HEVC)...), nil
 }
 
 // Noms des fichiers d'une lecture HLS (TacheRemux.HLS). Les segments sont nommes par ffmpeg
@@ -130,6 +130,8 @@ const (
 	NomPlaylistHLS   = "index.m3u8"
 	NomInitHLS       = "init.mp4"
 	ModeleSegmentHLS = "seg%05d.m4s"
+	// ModeleSegmentTSHLS : segments MPEG-TS, la forme historique de HLS (video H.264).
+	ModeleSegmentTSHLS = "seg%05d.ts"
 	// DureeSegmentHLS : duree visee d'un segment, en secondes (Apple recommande 6 s). En copie,
 	// ffmpeg coupe a la premiere image cle qui suit : les segments durent donc un peu plus.
 	DureeSegmentHLS = 6
@@ -138,17 +140,27 @@ const (
 // sortieFilm : la sortie d'un film, mp4 fragmente sur la sortie standard ou HLS dans un dossier.
 //
 // HLS : playlist EVENT (elle grandit, rien n'est jamais retire : le lecteur peut revenir en
-// arriere), segments fMP4 (seule forme admise par Apple pour le HEVC), independent_segments
-// (chaque segment commence par une image cle), temp_file (un segment n'apparait sous son nom
-// qu'une fois complet : on ne sert jamais un segment a moitie ecrit).
-func sortieFilm(t domain.TacheRemux) []string {
+// arriere), independent_segments (chaque segment commence par une image cle), temp_file (un
+// segment n'apparait sous son nom qu'une fois complet : on ne sert jamais un segment a moitie
+// ecrit). Segments MPEG-TS pour la video H.264 : la forme historique, celle du direct, que le
+// lecteur natif d'iOS lit sans faute ; le fMP4 issu d'une copie d'un MKV H.264 echouait sur
+// iPhone (« Media failed to decode », iOS 18.7, 12/12/2026). fMP4 seulement pour le HEVC
+// recopie, qu'Apple n'admet qu'en fMP4.
+func sortieFilm(t domain.TacheRemux, hevcCopie bool) []string {
 	if t.HLS == "" {
 		return []string{"-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"}
 	}
-	return []string{"-f", "hls", "-hls_time", strconv.Itoa(DureeSegmentHLS), "-hls_list_size", "0",
-		"-hls_playlist_type", "event", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", NomInitHLS,
-		"-hls_flags", "independent_segments+temp_file",
-		"-hls_segment_filename", t.HLS + "/" + ModeleSegmentHLS, t.HLS + "/" + NomPlaylistHLS}
+	a := []string{"-f", "hls", "-hls_time", strconv.Itoa(DureeSegmentHLS), "-hls_list_size", "0",
+		"-hls_playlist_type", "event"}
+	modele := ModeleSegmentTSHLS
+	if hevcCopie {
+		a = append(a, "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", NomInitHLS)
+		modele = ModeleSegmentHLS
+	} else {
+		a = append(a, "-hls_segment_type", "mpegts")
+	}
+	return append(a, "-hls_flags", "independent_segments+temp_file",
+		"-hls_segment_filename", t.HLS+"/"+modele, t.HLS+"/"+NomPlaylistHLS)
 }
 
 // ArgumentsEco construit la ligne de commande d'un film en mode economie (US-38) : memes
@@ -178,7 +190,7 @@ func ArgumentsEco(t domain.TacheRemux, urlLocale string, c CibleEco) ([]string, 
 	a = append(a, "-map", "0:v:0?", "-map", "0:a:0?", "-sn", "-dn")
 	a = append(a, c.argumentsVideo()...)
 	a = append(a, "-g", "100", "-sc_threshold", "0", "-c:a", "aac", "-b:a", debitAudioEco, "-ac", "2")
-	return append(a, sortieFilm(t)...), nil
+	return append(a, sortieFilm(t, false)...), nil
 }
 
 // adresseLocaleSure : http://127.0.0.1:<port>/<jeton de 32 chiffres hexa>/film, rien d'autre.
