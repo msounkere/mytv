@@ -447,6 +447,7 @@ func (a *Appli) serviceGuide(actifs []config.Fournisseur, fs map[string]domain.F
 
 func (a *Appli) serviceVOD(fs map[string]domain.Fournisseur, direct config.Fournisseur) (domain.ServiceVOD, error) {
 	_, rs, exe := remux.DepuisConfig(a.cfg.Remux)
+	vod.NettoyerHLS(vod.DossierHLSDe(a.cfg)) // dossiers laisses par un arret brutal
 	return vod.Nouveau(vod.Dependances{
 		Fournisseurs: fs, Stockage: a.stockage, Baux: a.baux,
 		Sondeur: remux.NouveauSondeur(rs, exe, nil), Decideur: remux.Decider, Lanceur: a.lanceur,

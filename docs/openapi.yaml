@@ -697,7 +697,7 @@ paths:
       summary: Lien de diffusion signe, a duree limitee, pour un televiseur sans cookie
       description: |
         `lecture` est l'adresse de lecture d'une chaine (`/api/v1/live/<chaine>.m3u8`) ou d'un contenu
-        (`/api/v1/vod/<id>`), telle que le catalogue la donne ; `parametres` (facultatif) est la chaine de
+        (`/api/v1/vod/<id>`, ou sa playlist HLS `/api/v1/vod/<id>/hls/index.m3u8` pour AirPlay), telle que le catalogue la donne ; `parametres` (facultatif) est la chaine de
         parametres de lecture a recopier telle quelle dans le lien (`cap=hevc,eac3&qualite=auto` ;
         cles `cap`, `qualite`, `forcer`, `t` seulement). Repond le lien signe (relatif, a ouvrir sur
         l'origine de la page) et sa date d'expiration (`comptes.cast_duree` apres la demande).
@@ -724,8 +724,9 @@ paths:
       operationId: castLecture
       summary: Lecture par lien signe, sans cookie (playlist, segments, sous-playlists, contenu)
       description: |
-        `chemin` est `live/<chaine>.m3u8`, `live/<chaine>/seg/<jeton-segment>` ou `vod/<id>` ; les parametres
-        de requete sont ceux des routes `/live/{fichier}` et `/vod/{id}`, qui servent la reponse. `HEAD` accepte
+        `chemin` est `live/<chaine>.m3u8`, `live/<chaine>/seg/<jeton-segment>`, `vod/<id>` ou
+        `vod/<id>/hls/<fichier>` ; les parametres de requete sont ceux des routes `/live/{fichier}`,
+        `/vod/{id}` et `/vod/{id}/hls/{fichier}`, qui servent la reponse. `HEAD` accepte
         (meme reponse sans corps) ; `POST`, `PUT`, `DELETE` : `405`. Le jeton est verifie a chaque requete :
         authenticite, expiration, ressource (la chaine ou l'identifiant du chemin doit etre celle du jeton :
         `401 jeton_invalide` sinon) et session encore vivante (`401 jeton_invalide` apres deconnexion ou
@@ -737,7 +738,7 @@ paths:
       security: [{ cast: [] }]
       parameters:
         - { name: jeton, in: path, required: true, description: "Jeton signe du lien (`POST /cast/lien`)", schema: { type: string, maxLength: 512 } }
-        - { name: chemin, in: path, required: true, description: "`live/<chaine>.m3u8`, `live/<chaine>/seg/<jeton-segment>` ou `vod/<id>`", schema: { type: string, maxLength: 1200 } }
+        - { name: chemin, in: path, required: true, description: "`live/<chaine>.m3u8`, `live/<chaine>/seg/<jeton-segment>`, `vod/<id>` ou `vod/<id>/hls/<fichier>`", schema: { type: string, maxLength: 1200 } }
         - { name: Range, in: header, required: false, schema: { type: string, maxLength: 128 } }
       responses:
         "200":
@@ -1017,6 +1018,46 @@ paths:
         "404": { $ref: "#/components/responses/Erreur" }
         "409": { $ref: "#/components/responses/ProfilRequis" }
         "501": { $ref: "#/components/responses/NonDisponible" }
+  /vod/{id}/hls/{fichier}:
+    get:
+      tags: [vod]
+      operationId: vodLectureHLS
+      summary: Lit un film ou un episode converti en HLS (Safari, iOS, AirPlay)
+      description: |
+        Un flux fabrique a la volee (remux, conversion audio, mode economie) n'a pas de longueur : servi
+        en mp4 progressif par `/vod/{id}`, il ne repond pas aux plages d'octets, ce qu'exigent Safari, iOS
+        et les recepteurs AirPlay (premiere requete `Range: bytes=0-1`, qui attend un `206`). Cette route
+        sert la meme conversion en HLS, forme prescrite par Apple pour ce cas.
+        `fichier` = `index.m3u8` : playlist de type EVENT (elle grandit jusqu'a `#EXT-X-ENDLIST`), servie
+        des que le premier segment existe (`application/vnd.apple.mpegurl`, `X-Mytv-Mode`, `X-Mytv-Duree`).
+        Parametres `t` (position de depart, secondes), `qualite`, `cap` comme `/vod/{id}`. `cap` est
+        respecte ici : `hevc` laisse passer une video HEVC (etiquetee hvc1), `eac3`/`ac3` recopient ce son
+        au lieu de le convertir en AAC ; tout autre son est converti en AAC. La meme playlist relue
+        (memes parametres) reutilise la conversion en cours ; d'autres parametres en demarrent une autre.
+        `init.mp4` et `segNNNNN.m4s` : segments mp4 fragmentes (`video/mp4`, `video/iso.segment`), servis
+        comme des fichiers (Range, `206`, Content-Length, If-Range). Les adresses de la playlist sont
+        relatives : sous un lien signe (`/cast/{jeton}/vod/{id}/hls/...`), les segments restent signes.
+        Une conversion tient la place du fournisseur (bail de la session) jusqu'a ce que tout soit
+        converti, puis la rend ; elle est arretee par une autre lecture de la session, apres
+        `vod.pause_max` sans requete tant qu'elle convertit, ou 30 min sans requete ensuite.
+        Metrique `vod_hls_sessions_total{mode}`.
+      security: [{ session: [] }, { local: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ContenuID" }
+        - { name: fichier, in: path, required: true, schema: { type: string, pattern: '^(index\.m3u8|init\.mp4|seg[0-9]{5}\.m4s)$' } }
+        - { name: t, in: query, required: false, schema: { type: number, minimum: 0, maximum: 259200 } }
+        - { name: qualite, in: query, required: false, schema: { type: string, enum: [auto, eco] } }
+        - { name: cap, in: query, required: false, description: "Capacites de l'appareil : `hevc`, `eac3`, `ac3`, separees par des virgules", schema: { type: string } }
+      responses:
+        "200": { description: "Playlist ou segment entier" }
+        "206": { description: "Partie d'un segment (Range)" }
+        "400": { $ref: "#/components/responses/RequeteInvalide" }
+        "401": { $ref: "#/components/responses/NonAuthentifie" }
+        "404": { description: "Contenu inconnu, segment absent, ou `lecture_hls_terminee` : la conversion a ete remplacee ou arretee, recharger la playlist", content: { application/json: { schema: { $ref: "#/components/schemas/Erreur" } } } }
+        "415": { $ref: "#/components/responses/Erreur" }
+        "501": { $ref: "#/components/responses/NonDisponible" }
+        "502": { $ref: "#/components/responses/Erreur" }
+        "503": { $ref: "#/components/responses/Erreur" }
   /vod/{id}/disponibilite:
     get:
       tags: [vod]

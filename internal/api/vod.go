@@ -7,10 +7,50 @@ import (
 
 	"mytv/internal/domain"
 	"mytv/internal/occupation"
+	"mytv/internal/vod"
 )
 
 func (a *API) declarerVOD() {
 	a.routeLecture("GET", "/vod/{id}", a.lire)
+	a.routeLecture("GET", "/vod/{id}/hls/{fichier}", a.lireHLS)
+}
+
+// LecteurHLS : le service de lecture sait aussi servir un film converti en HLS (Safari, iOS,
+// AirPlay). Facultatif : sans lui, la route repond 501.
+type LecteurHLS interface {
+	ServirHLS(w http.ResponseWriter, req *http.Request, session string, id domain.ContenuID, fichier string) error
+}
+
+// lireHLS : GET /vod/{id}/hls/{fichier} (index.m3u8, init.mp4, segNNNNN.m4s).
+func (a *API) lireHLS(w http.ResponseWriter, req *http.Request, session string) {
+	l, ok := a.opt.Lecture.(LecteurHLS)
+	if a.opt.Lecture == nil || !ok {
+		erreur(w, http.StatusNotImplemented, "non_disponible", "lecture HLS des films non activee")
+		return
+	}
+	id, ok := idDuChemin(w, req)
+	if !ok {
+		return
+	}
+	sw := &suiveur{ResponseWriter: w}
+	err := l.ServirHLS(sw, req, session, id, req.PathValue("fichier"))
+	if err == nil || contexteAnnule(req.Context()) {
+		return
+	}
+	if sw.ecrit {
+		a.log.Warn("lecture HLS interrompue", "erreur", err)
+		return
+	}
+	switch {
+	case errors.Is(err, vod.ErrHLSInactif):
+		erreur(w, http.StatusNotImplemented, "non_disponible", "lecture HLS des films non activee")
+		return
+	case errors.Is(err, vod.ErrSessionHLS):
+		// Lecture remplacee (autre film, autre position) ou expiree : redemander la playlist.
+		erreur(w, http.StatusNotFound, "lecture_hls_terminee", "cette lecture n'est plus en cours ; recharger la playlist")
+		return
+	}
+	a.erreurLecture(w, session, id, err)
 }
 
 // suiveur note si la reponse a commence : apres cela, une erreur ne peut plus
@@ -49,6 +89,11 @@ func (a *API) lire(w http.ResponseWriter, req *http.Request, session string) {
 		a.log.Warn("lecture interrompue", "erreur", err)
 		return
 	}
+	a.erreurLecture(w, session, id, err)
+}
+
+// erreurLecture : la reponse d'une lecture de film qui echoue avant d'avoir rien ecrit.
+func (a *API) erreurLecture(w http.ResponseWriter, session string, id domain.ContenuID, err error) {
 	if errors.Is(err, domain.ErrReplayIndisponible) {
 		// Chaine annoncee avec replay mais rien chez le fournisseur, programme trop ancien ou
 		// pas encore diffuse : l'interface le dit tel quel (pas « contenu introuvable »).

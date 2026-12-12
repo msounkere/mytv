@@ -91,8 +91,14 @@ func ressourceCast(lecture string) (ressource, chemin string, ok bool) {
 		}
 		return "live:" + chaine, "live/" + chaine + ".m3u8", true
 	}
-	if id, ok := strings.CutPrefix(lecture, Prefixe+"/vod/"); ok && reContenuID.MatchString(id) {
-		return "vod:" + id, "vod/" + id, true
+	if id, ok := strings.CutPrefix(lecture, Prefixe+"/vod/"); ok {
+		if reContenuID.MatchString(id) {
+			return "vod:" + id, "vod/" + id, true
+		}
+		// Lecture HLS (Safari, AirPlay) : le lien mene a la playlist, ses segments suivent.
+		if id, ok := strings.CutSuffix(id, "/hls/index.m3u8"); ok && reContenuID.MatchString(id) {
+			return "vod:" + id, "vod/" + id + "/hls/index.m3u8", true
+		}
 	}
 	return "", "", false
 }
@@ -111,11 +117,17 @@ func ressourceDuChemin(chemin string) (string, bool) {
 		}
 		return "", false
 	}
-	if id, ok := strings.CutPrefix(chemin, "vod/"); ok && reContenuID.MatchString(id) {
-		return "vod:" + id, true
+	if reste, ok := strings.CutPrefix(chemin, "vod/"); ok {
+		id, fichier, hls := strings.Cut(reste, "/hls/")
+		if reContenuID.MatchString(id) && (!hls || reFichierHLS.MatchString(fichier)) {
+			return "vod:" + id, true
+		}
 	}
 	return "", false
 }
+
+// reFichierHLS : les fichiers d'une lecture HLS de film (vod.ServirHLS les verifie aussi).
+var reFichierHLS = regexp.MustCompile(`^(index\.m3u8|init\.mp4|seg[0-9]{5}\.m4s)$`)
 
 // validerParametresCast : la chaine est recopiee TELLE QUELLE dans le lien, apres controle
 // (parametres de lecture connus, valeurs sans caractere de structure d'URL).
@@ -153,7 +165,7 @@ func (a *API) lienCast(w http.ResponseWriter, req *http.Request) {
 	}
 	ressource, chemin, ok := ressourceCast(in.Lecture)
 	if !ok {
-		requeteInvalide(w, "lecture doit etre /api/v1/live/<chaine>.m3u8 ou /api/v1/vod/<id>")
+		requeteInvalide(w, "lecture doit etre /api/v1/live/<chaine>.m3u8, /api/v1/vod/<id> ou /api/v1/vod/<id>/hls/index.m3u8")
 		return
 	}
 	if !validerParametresCast(in.Parametres) {

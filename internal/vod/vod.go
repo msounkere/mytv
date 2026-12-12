@@ -19,6 +19,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -58,7 +59,9 @@ func StatutHTTP(err error) int {
 		return http.StatusRequestedRangeNotSatisfiable
 	case errors.Is(err, context.Canceled):
 		return 499 // client parti : personne ne lira la reponse
-	case errors.Is(err, domain.ErrNonTrouve), errors.Is(err, domain.ErrIntrouvable), errors.Is(err, domain.ErrReplayIndisponible):
+	case errors.Is(err, ErrHLSInactif):
+		return http.StatusNotImplemented
+	case errors.Is(err, domain.ErrNonTrouve), errors.Is(err, domain.ErrIntrouvable), errors.Is(err, domain.ErrReplayIndisponible), errors.Is(err, ErrSessionHLS):
 		return http.StatusNotFound
 	case errors.Is(err, ErrDemandeInvalide):
 		return http.StatusBadRequest
@@ -103,6 +106,9 @@ type Reglages struct {
 	// a cette hauteur et ce debit, un mp4 H.264 lisible tel quel compris. Inactive (zero) : le
 	// parametre est ignore et la lecture suit la decision habituelle.
 	Eco remux.CibleEco
+	// DossierHLS : dossier de travail des lectures HLS (hls.go), un sous-dossier par lecture.
+	// Vide : pas de lecture HLS (501).
+	DossierHLS string
 }
 
 // ReglagesParDefaut : valeurs retenues apres les mesures de la plateforme actuelle.
@@ -149,7 +155,8 @@ type Service struct {
 	log  *slog.Logger
 
 	mu     sync.Mutex
-	actifs map[string][]*lecture // par fournisseur + session
+	actifs map[string][]*lecture  // par fournisseur + session
+	hls    map[string]*sessionHLS // lecture HLS en cours, par fournisseur + session (hls.go)
 }
 
 var _ domain.ServiceVOD = (*Service)(nil)
@@ -496,105 +503,13 @@ func (s *Service) Servir(w http.ResponseWriter, req *http.Request, session strin
 		return err
 	}
 
-	// Fichier prepare d'avance (US-42 CA5) : source locale, ni fournisseur ni bail. Le
-	// fichier reste verrouille (jamais efface) jusqu'a la fin de la lecture.
-	var src domain.SourceOctets
-	local := ""
-	if s.dep.Prepares != nil && m.replay == nil {
-		if chemin, liberer, ok := s.dep.Prepares.Pret(id); ok {
-			defer liberer()
-			local, src = chemin, sourceLocale(chemin)
-		}
-	}
-	url := ""
-	if local == "" {
-		// Le bail d'abord : la sonde elle-meme occupe la connexion du fournisseur.
-		bail, err := s.dep.Baux.Acquerir(ctx, m.fid, session, string(id))
-		if err != nil {
-			s.inst.Compter("vod_erreurs_total", 1, "cause", "bail")
-			return err
-		}
-		l.bail = bail
-		fin := s.renouveler(ctx, bail)
-		defer fin()
-		if m.replay == nil {
-			url = m.url()
-			src = s.sourceAmont(m, url)
-		}
-	}
-	var sonde *domain.Sonde
-	var dec domain.Decision
-	brut := false
-	if m.replay != nil {
-		// Replay : flux MPEG-TS sans index ni taille, que la sonde ne saurait pas lire sans
-		// tenir la connexion. Video recopiee (h264 sur les chaines essayees), audio toujours
-		// converti en AAC (AC3/EAC3 frequents sur les chaines TNT HD) : lisible partout pour le
-		// prix d'un encodage audio. La position se regle en redemandant a la bonne minute.
-		var reste time.Duration
-		url, reste, err = m.replay.adresse(ctx, t)
-		if err != nil {
-			return err
-		}
-		src = s.sourceReplay(m, url)
-		if req.Method == http.MethodHead {
-			// Le HEAD est ce que lit l'interface (un <video> ne voit pas les erreurs) : il doit
-			// dire si le fournisseur sert vraiment ce replay. Un octet suffit, la place est tenue.
-			if err := sondeReplay(ctx, src); err != nil {
-				return err
-			}
-		}
-		sonde = &domain.Sonde{Duree: time.Duration(m.replay.minutes) * time.Minute}
-		dec = domain.Decision{Mode: domain.ModeAudioConverti, Raison: "replay : video recopiee, audio converti en AAC"}
-		t = reste
-	} else if clientNatif(req) {
-		// Box IPTV (lot 11, couche Xtream) : elle lit MKV, HEVC, EAC3... Ni sonde (qui tiendrait
-		// la connexion pour rien) ni conversion : le fichier est relaye tel quel, Range compris.
-		sonde = &domain.Sonde{}
-		dec = domain.Decision{Mode: domain.ModeDirect, Raison: "lecteur natif : fichier relaye tel quel"}
-		if t > 0 {
-			// Reprise a une position (« En cours » de la box) : un fichier relaye ne peut pas
-			// commencer au milieu ; ffmpeg saute a la position et recopie tout en MKV.
-			dec = domain.Decision{Mode: domain.ModeRemux, Raison: "lecteur natif : reprise a la position, flux recopies en MKV"}
-		}
-		brut = true
-		s.inst.Compter("vod_relais_natif_total", 1)
-	} else {
-		sonde, err = s.dep.Sondeur.Sonder(ctx, string(m.id), src)
-		if err != nil {
-			s.inst.Compter("vod_erreurs_total", 1, "cause", "sonde")
-			return err
-		}
-		dec, err = s.dep.Decideur(sonde)
-	}
-	if err != nil && s.hevcBrutDemande(req, err) {
-		// Un televiseur ou un Chromecast lit souvent le HEVC que le navigateur refuse :
-		// le fichier est servi tel quel, sans jugement, sur demande explicite du client.
-		dec, err, brut = domain.Decision{Mode: domain.ModeDirect, Raison: "hevc servi tel quel (client cast)"}, nil, true
-		s.inst.Compter("vod_relais_brut_hevc_total", 1)
-	}
+	o, err := s.ouvrir(ctx, req, m, session, l, t, ecoDemande, s.dep.Decideur)
 	if err != nil {
-		s.inst.Compter("vod_erreurs_total", 1, "cause", "non_lisible")
 		return err
 	}
-	// Mode economie (US-38) : la video est reencodee a la cible quel que soit le mode decide (un
-	// mp4 lisible compris : c'est le debit qu'on reduit). Sans cible configuree ou sans lanceur
-	// capable, la demande est ignoree : jamais un echec pour un parametre d'aisance.
-	_, lanceurCapable := s.dep.Lanceur.(lanceurEco)
-	eco := ecoDemande && !brut && s.r.Eco.Active() && lanceurCapable
-	modeAffiche := dec.Mode
-	if eco {
-		modeAffiche = modeEco
-		dec.Raison = fmt.Sprintf("mode economie demande : video reencodee en h264 %dp a %d kbit/s (%s)", s.r.Eco.Hauteur, s.r.Eco.DebitKbps, dec.Raison)
-	}
-	s.fixerMode(l, modeAffiche)
-	s.inst.Evenement("vod:decision", dec.Raison)
-	s.inst.Compter("vod_lectures_total", 1, "mode", string(modeAffiche))
-	source := "fournisseur"
-	if local != "" {
-		source = "prepare"
-		s.inst.Compter("vod_lectures_preparees_total", 1)
-	}
-	s.log.Info("lecture de film", "film", string(m.id), "mode", string(modeAffiche), "debut_s", int(t.Seconds()), "source", source, "raison", dec.Raison)
+	defer o.fermer()
+	src, url, local, dec, info, modeAffiche := o.src, o.url, o.local, o.dec, o.info, o.modeAffiche
+	t = o.t
 
 	tw := &traceEnvoi{ResponseWriter: w}
 	w = tw
@@ -616,13 +531,10 @@ func (s *Service) Servir(w http.ResponseWriter, req *http.Request, session strin
 		}
 	}()
 
-	info := infosLecture{mode: dec.Mode, duree: sonde.Duree, brut: brut, eco: eco, local: local != "",
-		hevc: strings.EqualFold(sonde.CodecVideo, "hevc") || strings.EqualFold(sonde.CodecVideo, "h265"),
-		aac:  strings.EqualFold(sonde.CodecAudio, "aac"), replay: m.replay != nil, natif: clientNatif(req) && m.replay == nil}
 	switch {
-	case dec.Mode == domain.ModeDirect && !eco && local != "":
+	case dec.Mode == domain.ModeDirect && !info.eco && local != "":
 		err = s.directLocal(ctx, w, req, m, local, debut, info)
-	case dec.Mode == domain.ModeDirect && !eco:
+	case dec.Mode == domain.ModeDirect && !info.eco:
 		err = s.direct(ctx, w, req, m, url, debut, info)
 	default:
 		err = s.remuxer(ctx, w, req, m, src, dec.Mode, t, debut, info)
@@ -768,6 +680,16 @@ func DepuisConfig(c *config.Config, agent string) Reglages {
 		RenouvellementBail: c.Bail.TTL.Std() / 3, UserAgent: agent, PauseMax: c.Vod.PauseMax.Std(),
 		PatienceMax: c.Bail.PatienceMax.Std(), Reessai: c.Bail.Reessai.Std(), ReessaiMax: c.Bail.ReessaiMax.Std(), Gigue: c.Bail.Gigue, RelaisBrutHEVC: c.Vod.RelaisBrutHEVC,
 		GraceAnnulation: c.Vod.GraceAnnulation.Std(), RetentionAdresse: c.Vod.RetentionAdresse.Std(), PremierOctet: c.Vod.PremierOctet.Std(),
-		Eco: remux.CibleEco{Hauteur: c.Live.Eco.Hauteur, DebitKbps: c.Live.Eco.DebitKbps},
+		Eco:        remux.CibleEco{Hauteur: c.Live.Eco.Hauteur, DebitKbps: c.Live.Eco.DebitKbps},
+		DossierHLS: DossierHLSDe(c),
 	}
+}
+
+// DossierHLSDe : les lectures HLS des films travaillent sous le dossier HLS du direct, dans un
+// sous-dossier « vod » que le nettoyage du direct ne touche pas (ses noms sont autres).
+func DossierHLSDe(c *config.Config) string {
+	if c.Live.DossierHLS == "" {
+		return ""
+	}
+	return filepath.Join(c.Live.DossierHLS, "vod")
 }

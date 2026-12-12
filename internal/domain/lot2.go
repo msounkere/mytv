@@ -375,6 +375,12 @@ type TacheRemux struct {
 	// reprise a la position). Toutes les pistes audio sont gardees, aucune etiquette ni filtre
 	// mp4 : le MKV accepte les flux tels quels (HEVC, EAC3, DTS...).
 	Matroska bool
+	// HLS : dossier (absolu) ou ecrire une lecture HLS au lieu du flux sur la sortie standard :
+	// playlist « index.m3u8 » de type EVENT, segments mp4 fragmentes (init.mp4, segNNNNN.m4s).
+	// C'est la forme qu'exigent Safari, iOS et AirPlay pour un flux fabrique a la volee : ils
+	// ne lisent un fichier progressif que s'il repond aux plages d'octets, ce qu'un flux sans
+	// longueur ne peut pas faire. Vide : sortie standard, comme avant.
+	HLS string
 }
 
 // Processus est un ffmpeg en cours. Sortie est le flux mp4 fragmente.

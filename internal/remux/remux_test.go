@@ -720,3 +720,28 @@ func TestArgumentsMatroska(t *testing.T) {
 		t.Error("MKV en audio converti accepte")
 	}
 }
+
+func TestArgumentsHLS(t *testing.T) {
+	a, err := Arguments(domain.TacheRemux{Source: sourceOctets("x"), Mode: domain.ModeRemux, HEVC: true, HLS: "/var/lib/mytv/hls/vod/vod-1"}, urlLocaleTest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := strings.Join(a, " ")
+	if !strings.Contains(l, "-tag:v hvc1") || strings.Contains(l, "pipe:1") || strings.Contains(l, "movflags") ||
+		!strings.HasSuffix(l, "-f hls -hls_time 6 -hls_list_size 0 -hls_playlist_type event -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 "+
+			"-hls_flags independent_segments+temp_file -hls_segment_filename /var/lib/mytv/hls/vod/vod-1/seg%05d.m4s /var/lib/mytv/hls/vod/vod-1/index.m3u8") {
+		t.Errorf("arguments : %s", l)
+	}
+	for _, d := range []string{"relatif/x", "/a%d", "-x", "/a\nb"} {
+		if _, err := Arguments(domain.TacheRemux{Source: sourceOctets("x"), Mode: domain.ModeRemux, HLS: d}, urlLocaleTest); err == nil {
+			t.Errorf("dossier %q accepte", d)
+		}
+	}
+	if _, err := Arguments(domain.TacheRemux{Source: sourceOctets("x"), Mode: domain.ModeRemux, HLS: "/x", Matroska: true}, urlLocaleTest); err == nil {
+		t.Error("HLS et MKV acceptes ensemble")
+	}
+	e, err := ArgumentsEco(domain.TacheRemux{Source: sourceOctets("x"), Mode: domain.ModeRemux, HLS: "/x"}, urlLocaleTest, CibleEco{Hauteur: 480, DebitKbps: 1200})
+	if err != nil || !strings.HasSuffix(strings.Join(e, " "), "/x/index.m3u8") || !strings.Contains(strings.Join(e, " "), "libx264") {
+		t.Errorf("eco HLS : %v %v", e, err)
+	}
+}

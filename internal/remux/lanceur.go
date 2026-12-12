@@ -95,6 +95,14 @@ func Arguments(t domain.TacheRemux, urlLocale string) ([]string, error) {
 	// faire ouvrir un fichier ou un autre hote sans passer par notre source.
 	a := []string{"-hide_banner", "-loglevel", "warning", "-nostdin", "-protocol_whitelist", protocolesFilm}
 	a = append(a, entreeAvecSaut(t, urlLocale)...)
+	if t.HLS != "" {
+		if t.Matroska {
+			return nil, fmt.Errorf("%w : sortie HLS ou MKV, pas les deux", ErrArgumentRefuse)
+		}
+		if err := validerCheminSortie(t.HLS); err != nil {
+			return nil, err
+		}
+	}
 	if t.Matroska {
 		if t.Mode != domain.ModeRemux {
 			return nil, fmt.Errorf("%w : sortie MKV en remux seulement", ErrArgumentRefuse)
@@ -113,7 +121,34 @@ func Arguments(t domain.TacheRemux, urlLocale string) ([]string, error) {
 			a = append(a, "-bsf:a", "aac_adtstoasc")
 		}
 	}
-	return append(a, "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"), nil
+	return append(a, sortieFilm(t)...), nil
+}
+
+// Noms des fichiers d'une lecture HLS (TacheRemux.HLS). Les segments sont nommes par ffmpeg
+// d'apres ModeleSegmentHLS (5 chiffres : plus de 6 jours de film a 6 s le segment).
+const (
+	NomPlaylistHLS   = "index.m3u8"
+	NomInitHLS       = "init.mp4"
+	ModeleSegmentHLS = "seg%05d.m4s"
+	// DureeSegmentHLS : duree visee d'un segment, en secondes (Apple recommande 6 s). En copie,
+	// ffmpeg coupe a la premiere image cle qui suit : les segments durent donc un peu plus.
+	DureeSegmentHLS = 6
+)
+
+// sortieFilm : la sortie d'un film, mp4 fragmente sur la sortie standard ou HLS dans un dossier.
+//
+// HLS : playlist EVENT (elle grandit, rien n'est jamais retire : le lecteur peut revenir en
+// arriere), segments fMP4 (seule forme admise par Apple pour le HEVC), independent_segments
+// (chaque segment commence par une image cle), temp_file (un segment n'apparait sous son nom
+// qu'une fois complet : on ne sert jamais un segment a moitie ecrit).
+func sortieFilm(t domain.TacheRemux) []string {
+	if t.HLS == "" {
+		return []string{"-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"}
+	}
+	return []string{"-f", "hls", "-hls_time", strconv.Itoa(DureeSegmentHLS), "-hls_list_size", "0",
+		"-hls_playlist_type", "event", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", NomInitHLS,
+		"-hls_flags", "independent_segments+temp_file",
+		"-hls_segment_filename", t.HLS + "/" + ModeleSegmentHLS, t.HLS + "/" + NomPlaylistHLS}
 }
 
 // ArgumentsEco construit la ligne de commande d'un film en mode economie (US-38) : memes
@@ -130,6 +165,11 @@ func ArgumentsEco(t domain.TacheRemux, urlLocale string, c CibleEco) ([]string, 
 	if err := c.Valider(); err != nil {
 		return nil, err
 	}
+	if t.HLS != "" {
+		if err := validerCheminSortie(t.HLS); err != nil {
+			return nil, err
+		}
+	}
 	if !adresseLocaleSure(urlLocale) {
 		return nil, fmt.Errorf("%w : l'entree doit etre l'adresse locale de la source", ErrArgumentRefuse)
 	}
@@ -138,7 +178,7 @@ func ArgumentsEco(t domain.TacheRemux, urlLocale string, c CibleEco) ([]string, 
 	a = append(a, "-map", "0:v:0?", "-map", "0:a:0?", "-sn", "-dn")
 	a = append(a, c.argumentsVideo()...)
 	a = append(a, "-g", "100", "-sc_threshold", "0", "-c:a", "aac", "-b:a", debitAudioEco, "-ac", "2")
-	return append(a, "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"), nil
+	return append(a, sortieFilm(t)...), nil
 }
 
 // adresseLocaleSure : http://127.0.0.1:<port>/<jeton de 32 chiffres hexa>/film, rien d'autre.
