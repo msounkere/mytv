@@ -260,7 +260,7 @@ func TestXtreamDirectParLienSigne(t *testing.T) {
 	b := nouveauBancXtream(t)
 	w := b.get("/live/" + cheminIdent + "/100.m3u8")
 	loc := w.Header().Get("Location")
-	if w.Code != 302 || !strings.HasPrefix(loc, "/api/v1/cast/") || !strings.Contains(loc, "/live/100.m3u8?cap=hevc,eac3,ac3") {
+	if w.Code != 302 || !strings.HasPrefix(loc, "/api/v1/cast/") || !strings.Contains(loc, "/live/100.m3u8?cap=hevc") {
 		t.Fatalf("%d %q", w.Code, loc)
 	}
 	r := httptest.NewRequest("GET", loc, nil)

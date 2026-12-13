@@ -46,8 +46,10 @@ const (
 	// xtreamLienDuree : validite d'un lien de direct remis a une box (une soiree de visionnage ;
 	// la box en redemande un a chaque zapping).
 	xtreamLienDuree = 24 * time.Hour
-	// xtreamCapacites : ce que lit une box IPTV (aucune conversion du direct).
-	xtreamCapacites = "hevc,eac3,ac3"
+	// xtreamCapacites : ce que lit a coup sur une box IPTV. L'image passe telle quelle (h264,
+	// hevc) ; un son EAC3 ou AC3 est converti en AAC : le lecteur de la tele de la chambre
+	// (Lavf) n'en sortait aucun son (13/12, CANAL+ FOOT en EAC3), et AAC est lu partout.
+	xtreamCapacites = "hevc"
 )
 
 var (
