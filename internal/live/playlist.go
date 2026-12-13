@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"mytv/internal/hls"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -20,6 +21,8 @@ type playlist struct {
 	// sonde : adresse du segment (ou de la variante) que la sonde du direct lira. Vide si la
 	// playlist n'annonce rien d'exploitable.
 	sonde string
+	// segs : ses segments, avec la cle de cache que le lecteur cherchera (anticipation).
+	segs []hls.Cible
 }
 
 // appel est une telechargement de playlist partage par toutes les demandes
@@ -303,7 +306,7 @@ func (r *Relais) lancer(ctx context.Context, chaine string, a *appel) {
 			servi = appliquerContinuite(servi, r.sequences[chaine])
 			r.signalerSequence(chaine, o)
 		}
-		a.pl = playlist{corps: servi, a: now, sonde: analyserPlaylist(corps, base).urlDeSonde()}
+		a.pl = playlist{corps: servi, a: now, sonde: analyserPlaylist(corps, base).urlDeSonde(), segs: hls.Segments(chaine, base, corps)}
 		r.dernier[chaine] = a.pl
 		r.purgerSecours(now)
 	}

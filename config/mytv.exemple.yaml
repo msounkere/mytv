@@ -43,6 +43,9 @@ live:
   fraicheur_playlist: 800ms         # une playlist plus recente est reutilisee
   peremption_secours: 75s           # age max d'une playlist servie en secours
   cache_segments: { nombre: 14, octets: 100663296 }
+  # Anticipation : les segments recents sont telecharges des que la playlist les annonce,
+  # `simultanes` a la fois par chaine (lecteur compris) ; un refus du fournisseur ramene a 1.
+  anticipation: { desactivee: false, simultanes: 2 }
   # Conversion du direct : les navigateurs ne lisent ni l'EAC3/AC3/DTS ni le HEVC.
   duree_sonde: 10m                  # validite du verdict d'une chaine (sonde d'un segment)
   echec_sonde: 1m                   # pause avant de resonder une chaine dont la sonde a echoue

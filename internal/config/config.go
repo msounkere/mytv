@@ -359,6 +359,14 @@ type Live struct {
 		Nombre int `yaml:"nombre"`
 		Octets int `yaml:"octets"`
 	} `yaml:"cache_segments"`
+	// Anticipation : les segments recents d'une chaine en direct sont telecharges des que la
+	// playlist les annonce, a plusieurs a la fois (Simultanes, segments du lecteur compris),
+	// et gardes dans le cache. Mesure du 13/12 : ~2 s d'attente du fournisseur par segment
+	// quelle que soit sa taille ; deux a la fois : 12 -> 16-18 Mbit/s, aucun refus.
+	Anticipation struct {
+		Desactivee bool `yaml:"desactivee"`
+		Simultanes int  `yaml:"simultanes"` // telechargements de segments simultanes par chaine (defaut 2)
+	} `yaml:"anticipation"`
 	// Reglages techniques du relais, ex-constantes du code.
 	TaillePlaylistMax int `yaml:"taille_playlist_max"` // octets lus d'une playlist
 	TailleTampon      int `yaml:"taille_tampon"`       // octets du tampon de copie d'un segment
@@ -532,6 +540,7 @@ func Defauts() Config {
 	c.Live.PeremptionSecours = Duree(75 * time.Second)
 	c.Live.CacheSegments.Nombre = 14
 	c.Live.CacheSegments.Octets = 96 << 20
+	c.Live.Anticipation.Simultanes = 2
 	c.Live.TableSegments.Nombre = 600
 	c.Live.TableSegments.Validite = Duree(10 * time.Minute)
 	c.Live.DureeSonde = Duree(10 * time.Minute)
@@ -820,6 +829,9 @@ func (c *Config) Valider() error {
 	l := c.Live
 	if l.TaillePlaylistMax < 1 || l.TailleTampon < 1 || l.FenetreMesures < 1 || l.PartMaxSegment < 1 {
 		ajoute("live.taille_playlist_max, taille_tampon, fenetre_mesures et part_max_segment doivent etre >= 1")
+	}
+	if a := l.Anticipation.Simultanes; a < 1 || a > 4 {
+		ajoute("live.anticipation.simultanes doit etre entre 1 et 4")
 	}
 	c.validerConversionDirect(ajoute)
 	for _, h := range c.Serveur.HotesSegmentsAutorises {

@@ -197,6 +197,32 @@ func (r *Reecrivain) Reecrire(prefixe, portee string, base *url.URL, contenu str
 	return sortie.String()
 }
 
+// Segments rend, dans l'ordre de la playlist, les segments media qu'elle annonce, avec la cle
+// que Resoudre rendra pour leur jeton (meme calcul que Reecrire) : de quoi telecharger un
+// segment AVANT que le lecteur le demande et le ranger sous la cle qu'il cherchera. Les
+// sous-playlists (playlist maitresse) ne sont pas des segments : ignorees.
+func Segments(portee string, base *url.URL, contenu string) []Cible {
+	var out []Cible
+	for _, ligne := range strings.Split(strings.ReplaceAll(contenu, "\r\n", "\n"), "\n") {
+		ligne = strings.TrimSpace(ligne)
+		if ligne == "" || strings.HasPrefix(ligne, "#") {
+			continue
+		}
+		cible := resoudre(base, ligne)
+		if !estHTTP(cible) || estPlaylist(cible) {
+			continue
+		}
+		u, _ := url.Parse(cible)
+		nom := path.Base(u.Path)
+		if nom == "." || nom == "/" || strings.ContainsAny(nom, ":") {
+			out = append(out, Cible{URL: cible, Cle: cible})
+			continue
+		}
+		out = append(out, Cible{URL: cible, Cle: prefixeCle + portee + "/" + nom})
+	}
+	return out
+}
+
 func (r *Reecrivain) jetonLigne(chaine, portee, cible string) string {
 	u, _ := url.Parse(cible)
 	nom := path.Base(u.Path)

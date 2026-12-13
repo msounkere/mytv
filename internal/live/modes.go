@@ -159,6 +159,11 @@ func (r *Relais) routePlaylist(w http.ResponseWriter, req *http.Request) {
 	}
 	w.Header().Set("X-Relais-Ms", strconv.FormatInt(time.Since(debut).Milliseconds(), 10))
 	io.WriteString(w, r.sousPrefixe(ctx, chaine, pl.corps))
+	// Les segments recents partent des maintenant (pas ceux d'une playlist de secours, trop
+	// ancienne : leurs adresses expirent chez le fournisseur).
+	if !secours {
+		r.anticiper(chaine, pl.segs, bail)
+	}
 }
 
 func (r *Relais) verdictPerime(v verdict) bool { return !r.opt.Horloge().Before(v.jusqu) }

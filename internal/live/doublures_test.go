@@ -134,6 +134,10 @@ func reglages() (config.Live, config.Bail, config.Reseau) {
 	l.PartMaxSegment = 2
 	l.TableSegments.Validite = config.Duree(10 * time.Minute)
 	l.RetentionNoeud = config.Duree(10 * time.Minute)
+	// L'anticipation telecharge des segments que le lecteur n'a pas demandes : les tests du
+	// chemin « le lecteur demande, le relais telecharge » la coupent ; anticipation_test.go
+	// l'active.
+	l.Anticipation.Desactivee = true
 	b := config.Bail{
 		TTL:         config.Duree(time.Minute),
 		PatienceMax: config.Duree(400 * time.Millisecond),

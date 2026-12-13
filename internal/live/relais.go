@@ -89,6 +89,7 @@ type Relais struct {
 	hotes    *hotes.Filtre
 	sd       *sondes
 	tc       *conversions // nil sans Lanceur
+	ant      *anticipations
 
 	base   context.Context // vit autant que le relais : les appels partages en dependent
 	arret  context.CancelFunc
@@ -162,6 +163,7 @@ func Nouveau(opt Options) (*Relais, error) {
 	base, arret := context.WithCancel(context.Background())
 	return &Relais{
 		sd:       nouvellesSondes(),
+		ant:      nouvellesAnticipations(),
 		tc:       tc,
 		hotes:    filtre,
 		st:       stats{fenetre: opt.Live.FenetreMesures},

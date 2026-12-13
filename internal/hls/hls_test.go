@@ -406,3 +406,37 @@ func TestExtensionDeSegmentConservee(t *testing.T) {
 		}
 	}
 }
+
+// Segments rend, pour chaque segment, la cle que Resoudre rendra pour le jeton emis par
+// Reecrire : un segment telecharge d'avance est range la ou le lecteur le cherchera.
+func TestSegmentsMemesClesQueResoudre(t *testing.T) {
+	r, err := Nouveau(secretTest, Options{Capacite: 10, Validite: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := url.Parse("http://fournisseur.test/live/u/p/845410/hash1/index.m3u8")
+	pl := "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\n845410_151.ts\n#EXTINF:10,\nhttp://autre.test/seg/845410_152.ts?t=1\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvariante.m3u8\n"
+	segs := Segments("845410", base, pl)
+	if len(segs) != 2 || segs[0].URL != "http://fournisseur.test/live/u/p/845410/hash1/845410_151.ts" || segs[1].URL != "http://autre.test/seg/845410_152.ts?t=1" {
+		t.Fatalf("segments : %+v", segs)
+	}
+	reecrit := r.Reecrire("/api/v1/live/845410/seg", "845410", base, pl)
+	var i int
+	for _, l := range strings.Split(reecrit, "\n") {
+		jeton, ok := strings.CutPrefix(l, "/api/v1/live/845410/seg/")
+		if !ok || strings.HasSuffix(jeton, ".m3u8") {
+			continue
+		}
+		c, err := r.Resoudre("845410", strings.TrimSuffix(jeton, ".ts"))
+		if err != nil {
+			c, err = r.Resoudre("845410", jeton)
+		}
+		if err != nil || c != segs[i] {
+			t.Errorf("segment %d : Resoudre=%+v (%v), Segments=%+v", i, c, err, segs[i])
+		}
+		i++
+	}
+	if i != 2 {
+		t.Errorf("%d segments reecrits", i)
+	}
+}

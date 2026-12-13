@@ -216,6 +216,14 @@ func (b *bail) Renouveler() {
 	b.expire = now.Add(b.g.reglages.TTL.Std())
 }
 
+// Actif : la place est encore tenue (ni rendue, ni expiree). Le relais du direct ne
+// telecharge rien d'avance pour une lecture qui n'a plus sa place.
+func (b *bail) Actif() bool {
+	b.f.mu.Lock()
+	defer b.f.mu.Unlock()
+	return !b.termine && b.g.horloge.Maintenant().Before(b.expire)
+}
+
 // Liberer rend la place immediatement. Idempotent, et sans effet sur la place
 // qu'une autre session (ou la meme, plus tard) aurait prise depuis.
 func (b *bail) Liberer() {

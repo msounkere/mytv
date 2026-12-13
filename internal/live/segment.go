@@ -54,13 +54,27 @@ func (r *Relais) routeSegment(w http.ResponseWriter, req *http.Request) {
 	// Un flux redemarre reutilise des noms de segments (« _5.ts ») pour un AUTRE contenu :
 	// la cle de cache porte l'epoque pour ne jamais servir l'ancien.
 	cle := cible.Cle + "#" + strconv.Itoa(r.epoque(chaine))
+	servirCache := func(source string) bool {
+		corps, typ, ok := r.segments.lire(cle)
+		if !ok {
+			return false
+		}
+		w.Header().Set("Content-Type", typ)
+		w.Header().Set("Content-Length", strconv.Itoa(len(corps)))
+		w.Header().Set("X-Relais", source)
+		r.inst.Compter("live_segments_total", 1, "source", source)
+		w.Write(corps)
+		return true
+	}
 	if cachable {
-		if corps, typ, ok := r.segments.lire(cle); ok {
-			w.Header().Set("Content-Type", typ)
-			w.Header().Set("Content-Length", strconv.Itoa(len(corps)))
-			w.Header().Set("X-Relais", "cache")
-			r.inst.Compter("live_segments_total", 1, "source", "cache")
-			w.Write(corps)
+		if servirCache("cache") {
+			return
+		}
+		// En cours d'anticipation : on l'attend plutot que de le telecharger une seconde fois.
+		if r.attendreAnticipation(req.Context(), cle) && servirCache("anticipe") {
+			return
+		}
+		if req.Context().Err() != nil {
 			return
 		}
 	}
@@ -69,6 +83,8 @@ func (r *Relais) routeSegment(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
+	// Ce telechargement occupe une des places de la chaine (l'anticipation en tient compte).
+	defer r.compterSegmentLecteur(chaine)()
 
 	debut := time.Now()
 	var rep *http.Response
