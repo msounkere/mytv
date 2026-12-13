@@ -217,3 +217,25 @@ func TestXtreamDirectTSSurvitAuDelaiDEcritureDuServeur(t *testing.T) {
 		n++
 	}
 }
+
+// US-48 : le moteur du flux continu est partage avec les televiseurs DLNA ; un HEAD sur le .ts
+// d'une box repond donc aussi les en-tetes du flux sans rien demander au relais (ni place prise,
+// ni fin de lecture signalee).
+func TestXtreamDirectTSHEADSansRelais(t *testing.T) {
+	b, rel := nouveauBancTS(t)
+	srv := httptest.NewServer(b.x)
+	defer srv.Close()
+	rep, err := http.Head(srv.URL + "/live/" + cheminIdent + "/100.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep.Body.Close()
+	if rep.StatusCode != 200 || rep.Header.Get("Content-Type") != "video/mp2t" {
+		t.Errorf("%d %q", rep.StatusCode, rep.Header.Get("Content-Type"))
+	}
+	rel.mu.Lock()
+	defer rel.mu.Unlock()
+	if rel.appels != 0 || len(rel.sessions) != 0 || len(rel.fins) != 0 {
+		t.Errorf("relais sollicite : %d playlists, sessions %v, fins %v", rel.appels, rel.sessions, rel.fins)
+	}
+}

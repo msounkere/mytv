@@ -111,12 +111,43 @@ func demandeRelais(ctx context.Context, cible string) *http.Request {
 
 // xtreamLiveTS ecrit le direct de la chaine en MPEG-TS continu, jusqu'au depart de la box.
 func (a *API) xtreamLiveTS(w http.ResponseWriter, req *http.Request, s sessionXtream, numero string) {
+	a.directTS(w, req, fluxTS{session: s.id, chaine: numero, capacites: xtreamCapacites, origine: "xtream",
+		demarre: func() { a.inst.Compter("xtream_flux_total", 1, "type", "live_ts") }})
+}
+
+// fluxTS : ce qu'il faut pour fabriquer le direct continu (box Xtream, televiseur DLNA).
+type fluxTS struct {
+	session   string // session mytv au nom de laquelle le relais est lu
+	chaine    string
+	capacites string // ?cap= de la playlist interne (valeur deja validee) : ce que le lecteur decode sans conversion
+	origine   string // « xtream », « cast » : pour le journal
+	demarre   func() // appelee une fois, quand le flux part (metrique de l'appelant)
+}
+
+// enTetesTS pose les en-tetes du flux continu (GET qui demarre, ou HEAD).
+func enTetesTS(h http.Header) {
+	h.Set("Content-Type", typeTS)
+	h.Set("Cache-Control", "no-store")
+}
+
+const typeTS = "video/mp2t"
+
+// directTS ecrit le direct de la chaine en MPEG-TS continu, jusqu'au depart du lecteur. Un HEAD
+// (sonde d'un televiseur avant de lire) repond les en-tetes du flux SANS rien demander au relais :
+// aucune place n'est prise chez le fournisseur.
+func (a *API) directTS(w http.ResponseWriter, req *http.Request, f fluxTS) {
 	if a.opt.Live == nil {
 		http.Error(w, "direct non active", http.StatusNotImplemented)
 		return
 	}
-	ctx := a.opt.Auth.ImposerSession(req.Context(), s.id)
-	playlist := Prefixe + "/live/" + numero + ".m3u8?cap=" + xtreamCapacites
+	if req.Method == http.MethodHead {
+		enTetesTS(w.Header())
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	numero := f.chaine
+	ctx := a.opt.Auth.ImposerSession(req.Context(), f.session)
+	playlist := Prefixe + "/live/" + numero + ".m3u8?cap=" + f.capacites
 	flusher, _ := w.(http.Flusher)
 	rc := http.NewResponseController(w)
 	bourre := &bourreur{w: w, f: flusher, rc: rc}
@@ -128,9 +159,9 @@ func (a *API) xtreamLiveTS(w http.ResponseWriter, req *http.Request, s sessionXt
 	defer func() {
 		if a.opt.FinLive != nil {
 			// La box est partie : la place du fournisseur est rendue tout de suite.
-			a.opt.FinLive.FinDeLecture(s.id, numero)
+			a.opt.FinLive.FinDeLecture(f.session, numero)
 		}
-		a.log.Info("xtream : fin du direct TS", "chaine", numero, "session", abreger(s.id),
+		a.log.Info(f.origine+" : fin du direct TS", "chaine", numero, "session", abreger(f.session),
 			"octets", octets, "duree_s", int(time.Since(debut).Seconds()))
 	}()
 	for ctx.Err() == nil {
@@ -161,12 +192,13 @@ func (a *API) xtreamLiveTS(w http.ResponseWriter, req *http.Request, s sessionXt
 		p := lirePlaylistTS(pl.corps.Bytes())
 		if !commence {
 			_ = rc.SetWriteDeadline(time.Now().Add(tsDelaiEcriture))
-			w.Header().Set("Content-Type", "video/mp2t")
-			w.Header().Set("Cache-Control", "no-store")
+			enTetesTS(w.Header())
 			w.WriteHeader(http.StatusOK)
 			commence = true
 			bourre.envoye()
-			a.inst.Compter("xtream_flux_total", 1, "type", "live_ts")
+			if f.demarre != nil {
+				f.demarre()
+			}
 			// Demarrer a tsAvance segments du bord du direct.
 			derniere = p.sequence + int64(len(p.segments)) - 1 - tsAvance
 		}
