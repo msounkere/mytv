@@ -39,7 +39,8 @@ info:
       est un choix d'affichage, pas une donnee du fournisseur.
     - **Cast (diffusion vers un televiseur, US-40)** : l'interface demande `POST /cast/lien` pour la
       `lecture` d'une chaine ou d'un contenu et recoit un **lien signe a duree limitee**
-      (`/cast/{jeton}/live/<chaine>.m3u8` ou `/cast/{jeton}/vod/<id>`, `comptes.cast_duree`, 12 h par defaut)
+      (`/cast/{jeton}/live/<chaine>.m3u8`, `/cast/{jeton}/live/<chaine>.ts` ou `/cast/{jeton}/vod/<id>`,
+      `comptes.cast_duree`, 12 h par defaut)
       que l'appareil de diffusion va chercher SANS cookie, d'ou qu'il soit (reseau local ou Internet). Le jeton
       est chiffre et authentifie (`serveur.secret_signature`, domaine distinct des segments et des images) et
       porte la session, la ressource et l'expiration : la requete est servie COMME SI elle venait de cette
@@ -696,14 +697,19 @@ paths:
       operationId: castLien
       summary: Lien de diffusion signe, a duree limitee, pour un televiseur sans cookie
       description: |
-        `lecture` est l'adresse de lecture d'une chaine (`/api/v1/live/<chaine>.m3u8`) ou d'un contenu
+        `lecture` est l'adresse de lecture d'une chaine (`/api/v1/live/<chaine>.m3u8`, ou
+        `/api/v1/live/<chaine>.ts` pour un televiseur DLNA : MPEG-TS continu, US-48) ou d'un contenu
         (`/api/v1/vod/<id>`, ou sa playlist HLS `/api/v1/vod/<id>/hls/index.m3u8` pour AirPlay), telle que le catalogue la donne ; `parametres` (facultatif) est la chaine de
         parametres de lecture a recopier telle quelle dans le lien (`cap=hevc,eac3&qualite=auto` ;
-        cles `cap`, `qualite`, `forcer`, `t` seulement). Repond le lien signe (relatif, a ouvrir sur
-        l'origine de la page) et sa date d'expiration (`comptes.cast_duree` apres la demande).
+        cles `cap`, `qualite`, `forcer`, `t`, `client` seulement). `client=natif` (seule valeur admise) : le
+        contenu `/vod/<id>` est relaye TEL QUEL (fichier du fournisseur, `Range`/206, aucune conversion ;
+        avec `t=`, flux decale fabrique en MKV, sans plage) ; ignore et retire du lien pour le direct et le
+        HLS. Repond le lien signe (relatif, a ouvrir sur l'origine de la page), sa date d'expiration
+        (`comptes.cast_duree` apres la demande) et, quand il est connu d'avance, le `type` MIME de ce qu'il
+        sert (a recopier dans la description DLNA ou Cast).
         Le jeton designe la SESSION qui l'a demande : se deconnecter l'invalide. Session seulement
         (le lien est une emission, pas une lecture) ; politique CORS fermee comme toute ecriture.
-        Metrique `cast_liens_total{type=live|vod}` ; journal INFO sans le jeton.
+        Metrique `cast_liens_total{type=live|live_ts|vod|vod_natif}` ; journal INFO sans le jeton.
       requestBody:
         required: true
         content:
@@ -724,9 +730,17 @@ paths:
       operationId: castLecture
       summary: Lecture par lien signe, sans cookie (playlist, segments, sous-playlists, contenu)
       description: |
-        `chemin` est `live/<chaine>.m3u8`, `live/<chaine>/seg/<jeton-segment>`, `vod/<id>` ou
+        `chemin` est `live/<chaine>.m3u8`, `live/<chaine>.ts`, `live/<chaine>/seg/<jeton-segment>`, `vod/<id>` ou
         `vod/<id>/hls/<fichier>` ; les parametres de requete sont ceux des routes `/live/{fichier}`,
-        `/vod/{id}` et `/vod/{id}/hls/{fichier}`, qui servent la reponse. `HEAD` accepte
+        `/vod/{id}` et `/vod/{id}/hls/{fichier}`, qui servent la reponse, plus `client=natif` pour `vod/<id>`
+        (fichier tel quel, voir `POST /cast/lien`). `live/<chaine>.ts` (US-48) : le direct en MPEG-TS continu
+        (`video/mp2t`, reponse sans fin, paquets nuls de bourrage quand le fournisseur tarde), au nom de la
+        session du jeton ; `?cap=` facultatif (`[A-Za-z0-9,]`, defaut `hevc,eac3,ac3`) ; `HEAD` repond `200`
+        et les en-tetes SANS connexion au fournisseur. En-tetes DLNA (sur `live/<chaine>.ts` et un contenu
+        `client=natif`, reponses 200/206) seulement si la requete porte `getcontentFeatures.dlna.org: 1` :
+        `transferMode.dlna.org: Streaming` et `contentFeatures.dlna.org`
+        (`DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000` pour un fichier a
+        plages d'octets, `DLNA.ORG_OP=00;...` pour le direct et un contenu repris a une position). `HEAD` accepte
         (meme reponse sans corps) ; `POST`, `PUT`, `DELETE` : `405`. Le jeton est verifie a chaque requete :
         authenticite, expiration, ressource (la chaine ou l'identifiant du chemin doit etre celle du jeton :
         `401 jeton_invalide` sinon) et session encore vivante (`401 jeton_invalide` apres deconnexion ou
@@ -740,9 +754,10 @@ paths:
         - { name: jeton, in: path, required: true, description: "Jeton signe du lien (`POST /cast/lien`)", schema: { type: string, maxLength: 512 } }
         - { name: chemin, in: path, required: true, description: "`live/<chaine>.m3u8`, `live/<chaine>/seg/<jeton-segment>`, `vod/<id>` ou `vod/<id>/hls/<fichier>`", schema: { type: string, maxLength: 1200 } }
         - { name: Range, in: header, required: false, schema: { type: string, maxLength: 128 } }
+        - { name: getcontentFeatures.dlna.org, in: header, required: false, description: "`1` : un televiseur DLNA demande les en-tetes `transferMode.dlna.org` et `contentFeatures.dlna.org` (US-48)", schema: { type: string, maxLength: 8 } }
       responses:
         "200":
-          description: "La reponse de la route de lecture correspondante (`/live/{fichier}`, `/live/{chaine}/seg/{jeton}`, `/vod/{id}`), memes en-tetes `X-Mytv-*`"
+          description: "La reponse de la route de lecture correspondante (`/live/{fichier}`, `/live/{chaine}/seg/{jeton}`, `/vod/{id}`), memes en-tetes `X-Mytv-*` ; MPEG-TS continu pour `live/<chaine>.ts` ; en-tetes DLNA sur demande"
           content:
             application/vnd.apple.mpegurl: { schema: { type: string } }
             video/mp2t: { schema: { type: string, format: binary } }
@@ -1442,13 +1457,13 @@ components:
         lecture:
           type: string
           maxLength: 128
-          description: "`/api/v1/live/<chaine>.m3u8` ou `/api/v1/vod/<id>` (champ `lecture` du catalogue)"
+          description: "`/api/v1/live/<chaine>.m3u8`, `/api/v1/live/<chaine>.ts` (MPEG-TS continu, televiseur DLNA), `/api/v1/vod/<id>` (champ `lecture` du catalogue) ou `/api/v1/vod/<id>/hls/index.m3u8`"
           example: "/api/v1/live/845410.m3u8"
         parametres:
           type: string
           maxLength: 256
           pattern: '^[A-Za-z0-9_.,:=&-]*$'
-          description: "Parametres de lecture recopies tels quels dans le lien (`cap`, `qualite`, `forcer`, `t`)"
+          description: "Parametres de lecture recopies tels quels dans le lien (`cap`, `qualite`, `forcer`, `t`, `client=natif` : contenu relaye tel quel, retire pour le direct et le HLS)"
           example: "cap=hevc,eac3,ac3"
     CastLien:
       type: object
@@ -1457,11 +1472,21 @@ components:
       properties:
         url:
           type: string
-          description: "Lien signe, relatif a l'origine de la page : `/api/v1/cast/<jeton>/live/<chaine>.m3u8?...` ou `/api/v1/cast/<jeton>/vod/<id>?...`"
+          description: "Lien signe, relatif a l'origine de la page : `/api/v1/cast/<jeton>/live/<chaine>.m3u8?...`, `/api/v1/cast/<jeton>/live/<chaine>.ts` ou `/api/v1/cast/<jeton>/vod/<id>?...`"
         expire:
           type: string
           format: date-time
           description: Fin de validite du lien (RFC 3339 UTC)
+        type:
+          type: string
+          description: |
+            Type MIME de ce que sert le lien, quand il est connu d'avance (US-48) ; absent sinon (lecture
+            habituelle d'un contenu : la decision depend de la sonde). `video/mp2t` pour `live/<chaine>.ts` ;
+            `application/x-mpegURL` pour une playlist ; pour un contenu `client=natif`, d'apres l'extension du
+            conteneur au catalogue (`video/x-matroska`, `video/mp4`, `video/x-msvideo`, `video/mp2t`,
+            `video/quicktime`, `video/webm`), `video/x-matroska` avec `t=`. Le flux servi porte le meme
+            `Content-Type` (les playlists : `application/vnd.apple.mpegurl`, meme type HLS).
+          example: "video/mp2t"
     Erreur:
       type: object
       additionalProperties: false
