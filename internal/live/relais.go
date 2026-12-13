@@ -317,6 +317,7 @@ type liberateurSi interface {
 // tardif de l'ancienne chaine ne fait rien). Idempotent, sans erreur.
 func (r *Relais) FinDeLecture(session, chaine string) {
 	r.arreterTranscodageDe(session, chaine)
+	r.annulerAnticipationsDe(chaine)
 	r.mu.Lock()
 	l, ok := r.courante[session]
 	encore := ok && l.chaine == chaine

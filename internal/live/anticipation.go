@@ -25,8 +25,16 @@ import (
 // cherchera. Un segment demande pendant son anticipation attend celle-ci au lieu d'etre
 // telecharge deux fois.
 //
-// Garde-fou : un refus du fournisseur pendant une anticipation (place occupee, 4xx, 5xx)
-// ramene la chaine a UN telechargement a la fois pendant reculAnticipation.
+// Garde-fous :
+//   - un refus du fournisseur pendant une anticipation (place occupee, adresse ou identifiants
+//     refuses, ou toute reponse autre que 200) ramene la chaine a UN telechargement a la fois
+//     pendant reculAnticipation ; une lenteur ou une panne (ErrAmont) n'est pas un refus ;
+//   - l'abonnement n'a qu'une connexion : changer de chaine (zapper) ou quitter la lecture
+//     ANNULE les anticipations des autres chaines, pour que le fournisseur ne voie jamais deux
+//     chaines a la fois ;
+//   - l'anticipation ne part que si la chaine a moins de `simultanes` telechargements en cours,
+//     ceux du lecteur compris ; un segment demande par le lecteur, lui, n'attend jamais une
+//     place (au pire trois segments a la fois, sous le semaphore amont).
 
 // segmentsAnticipes : segments les plus recents de la playlist a anticiper. Le lecteur
 // demarre trois segments derriere le direct (liveSyncDurationCount) : ce sont eux.
@@ -35,15 +43,45 @@ const segmentsAnticipes = 3
 // reculAnticipation : duree du retour a un seul telechargement apres un refus.
 const reculAnticipation = 10 * time.Minute
 
+// vol : une anticipation en cours.
+type vol struct {
+	chaine  string
+	fini    chan struct{} // ferme a la fin du telechargement
+	annuler context.CancelFunc
+}
+
 type anticipations struct {
 	mu        sync.Mutex
-	enVol     map[string]chan struct{} // cle de cache -> ferme a la fin du telechargement
-	parChaine map[string]int           // telechargements de segments en cours, lecteur compris
-	seul      map[string]time.Time     // chaine -> un seul telechargement jusqu'a cette heure
+	enVol     map[string]*vol      // cle de cache -> anticipation en cours
+	parChaine map[string]int       // telechargements de segments en cours, lecteur compris
+	seul      map[string]time.Time // chaine -> un seul telechargement jusqu'a cette heure
 }
 
 func nouvellesAnticipations() *anticipations {
-	return &anticipations{enVol: map[string]chan struct{}{}, parChaine: map[string]int{}, seul: map[string]time.Time{}}
+	return &anticipations{enVol: map[string]*vol{}, parChaine: map[string]int{}, seul: map[string]time.Time{}}
+}
+
+// annulerAnticipationsSauf arrete les anticipations des chaines autres que `chaine` (toutes
+// si `chaine` est vide). Appele au changement de chaine : l'abonnement n'a qu'une connexion.
+func (r *Relais) annulerAnticipationsSauf(chaine string) {
+	r.ant.mu.Lock()
+	defer r.ant.mu.Unlock()
+	for _, v := range r.ant.enVol {
+		if v.chaine != chaine {
+			v.annuler()
+		}
+	}
+}
+
+// annulerAnticipationsDe arrete les anticipations de `chaine` (fin de lecture).
+func (r *Relais) annulerAnticipationsDe(chaine string) {
+	r.ant.mu.Lock()
+	defer r.ant.mu.Unlock()
+	for _, v := range r.ant.enVol {
+		if v.chaine == chaine {
+			v.annuler()
+		}
+	}
 }
 
 // simultanes : telechargements de segments permis en ce moment pour la chaine (sous mu).
@@ -81,16 +119,19 @@ func (r *Relais) anticiper(chaine string, segs []hls.Cible, bail domain.Bail) {
 		if _, _, ok := r.segments.lire(cle); ok {
 			continue
 		}
-		fini := make(chan struct{})
-		r.ant.enVol[cle] = fini
+		ctx, annuler := context.WithTimeout(r.base, r.opt.Reseau.DelaiSegment.Std())
+		v := &vol{chaine: chaine, fini: make(chan struct{}), annuler: annuler}
+		r.ant.enVol[cle] = v
 		r.ant.parChaine[chaine]++
 		r.taches.Add(1)
-		go r.telechargerAnticipe(chaine, s, cle, fini, bail)
+		go r.telechargerAnticipe(ctx, s, cle, v, bail)
 	}
 }
 
-func (r *Relais) telechargerAnticipe(chaine string, s hls.Cible, cle string, fini chan struct{}, bail domain.Bail) {
+func (r *Relais) telechargerAnticipe(ctx context.Context, s hls.Cible, cle string, v *vol, bail domain.Bail) {
+	chaine := v.chaine
 	defer r.taches.Done()
+	defer v.annuler()
 	defer func() {
 		r.ant.mu.Lock()
 		delete(r.ant.enVol, cle)
@@ -99,10 +140,8 @@ func (r *Relais) telechargerAnticipe(chaine string, s hls.Cible, cle string, fin
 			delete(r.ant.parChaine, chaine)
 		}
 		r.ant.mu.Unlock()
-		close(fini)
+		close(v.fini)
 	}()
-	ctx, annuler := context.WithTimeout(r.base, r.opt.Reseau.DelaiSegment.Std())
-	defer annuler()
 	if err := r.hotes.VerifierURL(ctx, s.URL); err != nil {
 		return
 	}
@@ -129,7 +168,11 @@ func (r *Relais) telechargerAnticipe(chaine string, s hls.Cible, cle string, fin
 			refus(err.Error())
 			return
 		}
-		r.inst.Compter("live_segments_anticipes_total", 1, "resultat", "erreur")
+		resultat := "erreur"
+		if ctx.Err() != nil {
+			resultat = "annule"
+		}
+		r.inst.Compter("live_segments_anticipes_total", 1, "resultat", resultat)
 		return
 	}
 	defer fin()
@@ -155,13 +198,13 @@ func (r *Relais) telechargerAnticipe(chaine string, s hls.Cible, cle string, fin
 // contexte du lecteur) ; vrai s'il y en avait une.
 func (r *Relais) attendreAnticipation(ctx context.Context, cle string) bool {
 	r.ant.mu.Lock()
-	fini, ok := r.ant.enVol[cle]
+	v, ok := r.ant.enVol[cle]
 	r.ant.mu.Unlock()
 	if !ok {
 		return false
 	}
 	select {
-	case <-fini:
+	case <-v.fini:
 	case <-ctx.Done():
 	}
 	return true

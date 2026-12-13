@@ -154,6 +154,7 @@ func (r *Relais) transcodageDe(chaine string) *transcodage {
 // de lui parler quand la nouvelle commence.
 func (r *Relais) zapper(ctx context.Context, chaine string) {
 	r.annulerSondesSauf(chaine)
+	r.annulerAnticipationsSauf(chaine)
 	if r.tc == nil {
 		return
 	}

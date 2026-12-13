@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"mytv/internal/hls"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"mytv/internal/domain"
+	"mytv/internal/hls"
 	"mytv/internal/remux"
 )
 

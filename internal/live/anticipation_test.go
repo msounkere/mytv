@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"io"
+	"mytv/internal/config"
 	"net/http"
 	"strconv"
 	"strings"
@@ -184,4 +185,41 @@ func TestAnticipationSansPlaceNeTelechargeRien(t *testing.T) {
 			t.Errorf("%s telecharge sans place", s)
 		}
 	}
+}
+
+// Changer de chaine ou quitter la lecture annule les anticipations en vol de l'ancienne
+// chaine : l'abonnement n'a qu'une connexion, le fournisseur ne doit pas voir deux chaines.
+func TestAnticipationAnnuleeAuZappingEtEnFin(t *testing.T) {
+	a := &amontAnticipation{porte: make(chan struct{})}
+	defer close(a.porte)
+	b := nouveauBanc(t, a.handler(), func(o *Options) {
+		avecAnticipation(o)
+		o.Reseau.DelaiSegment = config.Duree(30 * time.Second) // seule l'annulation peut les arreter
+	})
+	enVol := func() int {
+		b.relais.ant.mu.Lock()
+		defer b.relais.ant.mu.Unlock()
+		return len(b.relais.ant.enVol)
+	}
+	chaineSeg(t, b, "100")
+	attendreAnticip(t, "deux anticipations en vol sur 100", func() bool { return enVol() == 2 })
+	b.relais.zapper(context.Background(), "200")
+	attendreAnticip(t, "anticipations de 100 annulees", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return enVol() == 0 && a.enCours == 0
+	})
+	if n, _ := b.relais.segments.taille(); n != 0 {
+		t.Errorf("un segment annule ne doit pas entrer en cache (%d)", n)
+	}
+
+	chaineSeg(t, b, "100")
+	attendreAnticip(t, "nouvelles anticipations sur 100", func() bool { return enVol() == 2 })
+	b.relais.zapper(context.Background(), "100") // meme chaine : rien n'est annule
+	time.Sleep(30 * time.Millisecond)
+	if enVol() != 2 {
+		t.Fatalf("rester sur la chaine ne doit pas annuler ses anticipations")
+	}
+	b.relais.FinDeLecture("s1", "100")
+	attendreAnticip(t, "anticipations annulees en fin de lecture", func() bool { return enVol() == 0 })
 }
