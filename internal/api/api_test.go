@@ -167,6 +167,32 @@ func TestRefusParDefautSurToutesLesRoutes(t *testing.T) {
 	}
 }
 
+// US-48 CA6 : la route signee GET /cast/{jeton}/{chemin} couvre aussi les chemins natifs des
+// televiseurs DLNA (direct continu, contenu tel quel) : sans jeton valide, cookie ou non, 401,
+// en GET comme en HEAD (sonde d'un televiseur), et aucune route nouvelle n'apparait.
+func TestRouteCastCheminsNatifsRefusesSansJeton(t *testing.T) {
+	b := nouveauBanc(t, nil)
+	cookie := b.connecte("alice", false)
+	n := 0
+	for _, r := range b.api.Routes() {
+		if strings.HasPrefix(r.Chemin, "/cast/") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("routes cast : %d (POST /cast/lien et GET /cast/{jeton}/{chemin} seulement)", n)
+	}
+	for _, chemin := range []string{"live/1.ts", "vod/a:1?client=natif", "vod/a:1.mkv?client=natif&t=60"} {
+		for _, m := range []string{"GET", "HEAD"} {
+			for _, mod := range [][]func(*http.Request){nil, {avec(cookie)}} {
+				if rec := b.requete(m, Prefixe+"/cast/x/"+chemin, "", mod...); rec.Code != 401 {
+					t.Errorf("%s %s (cookie %v) : %d, 401 attendu", m, chemin, mod != nil, rec.Code)
+				}
+			}
+		}
+	}
+}
+
 // CA4 : un chemin ou une methode inconnus ne repondent pas non plus sans authentification.
 func TestCheminsEtMethodesInconnusRefuses(t *testing.T) {
 	b := nouveauBanc(t, nil)

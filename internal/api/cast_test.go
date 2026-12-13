@@ -87,18 +87,22 @@ const playlistFournisseur = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10
 // l'instrumentation enregistree et le journal capture.
 type bancCast struct {
 	*banc
-	baux     *bauxRelais
-	decalage atomic.Int64
-	inst     *instrum.Enregistreur
-	journal  *bytes.Buffer
-	segments atomic.Int32 // segments demandes au fournisseur
+	baux      *bauxRelais
+	decalage  atomic.Int64
+	inst      *instrum.Enregistreur
+	journal   *bytes.Buffer
+	segments  atomic.Int32 // segments demandes au fournisseur
+	playlists atomic.Int32 // playlists demandees au fournisseur
 }
 
 func nouveauBancCast(t *testing.T, mod func(*Options)) *bancCast {
 	t.Helper()
 	bc := &bancCast{baux: &bauxRelais{}, inst: &instrum.Enregistreur{}, journal: &bytes.Buffer{}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/live/", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, playlistFournisseur) })
+	mux.HandleFunc("/live/", func(w http.ResponseWriter, _ *http.Request) {
+		bc.playlists.Add(1)
+		io.WriteString(w, playlistFournisseur)
+	})
 	mux.HandleFunc("/hls/", func(w http.ResponseWriter, _ *http.Request) {
 		bc.segments.Add(1)
 		w.Header().Set("Content-Type", "video/mp2t")
@@ -136,6 +140,7 @@ func nouveauBancCast(t *testing.T, mod func(*Options)) *bancCast {
 type lienCast struct {
 	URL    string `json:"url"`
 	Expire string `json:"expire"`
+	Type   string `json:"type"`
 }
 
 // lien demande un lien signe pour `lecture` avec le cookie `c`.

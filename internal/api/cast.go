@@ -12,6 +12,7 @@ package api
 // fournisseur), et les playlists emettent leurs segments sous le meme prefixe signe.
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -20,8 +21,10 @@ import (
 	"strings"
 	"time"
 
+	"mytv/internal/domain"
 	"mytv/internal/hls"
 	"mytv/internal/live"
+	"mytv/internal/vod"
 )
 
 const (
@@ -39,8 +42,10 @@ var (
 	// reParametresCast : la chaine de parametres telle que recopiee (« cap=hevc,eac3&qualite=auto »).
 	reParametresCast = regexp.MustCompile(`^[A-Za-z0-9_.,:=&-]*$`)
 	// clesParametresCast : les seuls parametres de lecture qu'un lien peut porter.
-	clesParametresCast = map[string]bool{"cap": true, "qualite": true, "forcer": true, "t": true}
-	errJetonCast       = errors.New("api : jeton de diffusion invalide")
+	clesParametresCast = map[string]bool{"cap": true, "qualite": true, "forcer": true, "t": true, "client": true}
+	// reCapacitesTS : ce que la requete du televiseur peut demander au flux continu (?cap=).
+	reCapacitesTS = regexp.MustCompile(`^[A-Za-z0-9,]{1,64}$`)
+	errJetonCast  = errors.New("api : jeton de diffusion invalide")
 )
 
 // chargeCast est ce que porte un jeton de diffusion.
@@ -81,26 +86,58 @@ func (a *API) castDuree() time.Duration {
 	return castDureeParDefaut
 }
 
+// Genres de lien (etiquette « type » de cast_liens_total).
+const (
+	genreLive     = "live"      // playlist HLS du direct (Cast, AirPlay)
+	genreLiveTS   = "live_ts"   // direct en MPEG-TS continu (televiseur DLNA, US-48)
+	genreVod      = "vod"       // contenu, lecture habituelle ou HLS
+	genreVodNatif = "vod_natif" // contenu relaye tel quel (client=natif, televiseur DLNA, US-48)
+)
+
+// Types MIME annonces dans la reponse de /cast/lien (champ `type`, US-48 CA3).
+const typeHLS = "application/x-mpegURL"
+
+// cibleCast : ce que designe le champ `lecture` d'une demande de lien.
+type cibleCast struct {
+	ressource string // « live:<chaine> » ou « vod:<id> » : ce que porte le jeton
+	chemin    string // chemin relatif sous le prefixe signe
+	genre     string
+	hls       bool // le lien mene a une playlist (.m3u8)
+}
+
 // ressourceCast traduit le champ `lecture` d'une demande de lien en ressource du jeton et en
 // chemin relatif sous le prefixe signe. Rien d'autre qu'une chaine ou un contenu du schema.
-func ressourceCast(lecture string) (ressource, chemin string, ok bool) {
+func ressourceCast(lecture string) (cibleCast, bool) {
 	if fichier, ok := strings.CutPrefix(lecture, Prefixe+"/live/"); ok {
-		chaine, ok := strings.CutSuffix(fichier, ".m3u8")
-		if !ok || !reChaine.MatchString(chaine) {
-			return "", "", false
+		if chaine, ok := strings.CutSuffix(fichier, ".m3u8"); ok && reChaine.MatchString(chaine) {
+			return cibleCast{"live:" + chaine, "live/" + chaine + ".m3u8", genreLive, true}, true
 		}
-		return "live:" + chaine, "live/" + chaine + ".m3u8", true
+		// Televiseur DLNA (US-48) : le direct en MPEG-TS continu, meme jeton, meme ressource.
+		if chaine, ok := strings.CutSuffix(fichier, ".ts"); ok && reChaine.MatchString(chaine) {
+			return cibleCast{"live:" + chaine, "live/" + chaine + ".ts", genreLiveTS, false}, true
+		}
+		return cibleCast{}, false
 	}
 	if id, ok := strings.CutPrefix(lecture, Prefixe+"/vod/"); ok {
 		if reContenuID.MatchString(id) {
-			return "vod:" + id, "vod/" + id, true
+			return cibleCast{"vod:" + id, "vod/" + id, genreVod, false}, true
 		}
 		// Lecture HLS (Safari, AirPlay) : le lien mene a la playlist, ses segments suivent.
 		if id, ok := strings.CutSuffix(id, "/hls/index.m3u8"); ok && reContenuID.MatchString(id) {
-			return "vod:" + id, "vod/" + id + "/hls/index.m3u8", true
+			return cibleCast{"vod:" + id, "vod/" + id + "/hls/index.m3u8", genreVod, true}, true
 		}
 	}
-	return "", "", false
+	return cibleCast{}, false
+}
+
+// cheminTS rend la chaine d'un chemin signe « live/<chaine>.ts » (direct continu).
+func cheminTS(chemin string) (string, bool) {
+	reste, ok := strings.CutPrefix(chemin, "live/")
+	if !ok {
+		return "", false
+	}
+	chaine, ok := strings.CutSuffix(reste, ".ts")
+	return chaine, ok && reChaine.MatchString(chaine)
 }
 
 // ressourceDuChemin rend la ressource que designe le reste du chemin d'une requete signee :
@@ -109,6 +146,9 @@ func ressourceCast(lecture string) (ressource, chemin string, ok bool) {
 func ressourceDuChemin(chemin string) (string, bool) {
 	if reste, ok := strings.CutPrefix(chemin, "live/"); ok {
 		if chaine, ok := strings.CutSuffix(reste, ".m3u8"); ok && reChaine.MatchString(chaine) {
+			return "live:" + chaine, true
+		}
+		if chaine, ok := cheminTS(chemin); ok {
 			return "live:" + chaine, true
 		}
 		chaine, seg, ok := strings.Cut(reste, "/seg/")
@@ -142,12 +182,71 @@ func validerParametresCast(p string) bool {
 	if err != nil {
 		return false
 	}
-	for cle := range valeurs {
+	for cle, v := range valeurs {
 		if !clesParametresCast[cle] {
+			return false
+		}
+		// client : seul « natif » existe (fichier relaye tel quel, US-48).
+		if cle == "client" && (len(v) != 1 || v[0] != vod.ClientNatif) {
 			return false
 		}
 	}
 	return true
+}
+
+// sansClient retire `client=` d'une chaine de parametres deja validee, le reste tel quel : il
+// n'a de sens que pour un contenu relaye tel quel (ignore pour le direct et le HLS).
+func sansClient(p string) string {
+	var garde []string
+	for _, m := range strings.Split(p, "&") {
+		if m != "" && !strings.HasPrefix(m, "client=") && m != "client" {
+			garde = append(garde, m)
+		}
+	}
+	return strings.Join(garde, "&")
+}
+
+// demandeNatif : la requete (ou la chaine de parametres) demande le client natif.
+func demandeNatif(q url.Values) bool { return q.Get("client") == vod.ClientNatif }
+
+// demandeDecalee : `t=` demande une position > 0 (flux fabrique, sans plage d'octets).
+func demandeDecalee(q url.Values) bool {
+	t, err := strconv.ParseFloat(q.Get("t"), 64)
+	return err == nil && t > 0
+}
+
+// typeLien : le type MIME de ce que servira le lien (champ `type`), vide s'il n'est pas connu
+// d'avance (lecture habituelle d'un contenu : la decision depend de la sonde).
+func (a *API) typeLien(ctx context.Context, c cibleCast, q url.Values) string {
+	switch {
+	case c.hls:
+		return typeHLS
+	case c.genre == genreLiveTS:
+		return typeTS
+	case c.genre == genreVodNatif:
+		if demandeDecalee(q) {
+			return vod.TypeNatifDecale
+		}
+		return vod.TypeNatif(a.extensionContenu(ctx, strings.TrimPrefix(c.ressource, "vod:")))
+	}
+	return ""
+}
+
+// extensionContenu : le conteneur d'un contenu connu au catalogue. Un episode le porte dans son
+// identifiant (« a:77123.mkv ») ; un film dans le catalogue (domain.Film.Extension).
+func (a *API) extensionContenu(ctx context.Context, id string) string {
+	_, reste, _ := strings.Cut(id, ":")
+	if _, ext, episode := strings.Cut(reste, "."); episode {
+		return ext
+	}
+	if a.opt.Video == nil {
+		return ""
+	}
+	f, err := a.opt.Video.Film(ctx, domain.ContenuID(id))
+	if err != nil {
+		return ""
+	}
+	return f.Extension
 }
 
 // lienCast : POST /cast/lien (session). Repond le lien signe et sa date d'expiration.
@@ -163,27 +262,40 @@ func (a *API) lienCast(w http.ResponseWriter, req *http.Request) {
 	if !lireJSON(w, req, &in) {
 		return
 	}
-	ressource, chemin, ok := ressourceCast(in.Lecture)
+	cible, ok := ressourceCast(in.Lecture)
 	if !ok {
-		requeteInvalide(w, "lecture doit etre /api/v1/live/<chaine>.m3u8, /api/v1/vod/<id> ou /api/v1/vod/<id>/hls/index.m3u8")
+		requeteInvalide(w, "lecture doit etre /api/v1/live/<chaine>.m3u8, /api/v1/live/<chaine>.ts, /api/v1/vod/<id> ou /api/v1/vod/<id>/hls/index.m3u8")
 		return
 	}
 	if !validerParametresCast(in.Parametres) {
-		requeteInvalide(w, "parametres invalides (cap, qualite, forcer, t)")
+		requeteInvalide(w, "parametres invalides (cap, qualite, forcer, t, client=natif)")
 		return
+	}
+	parametres := in.Parametres
+	q, _ := url.ParseQuery(parametres)
+	switch {
+	case cible.genre == genreVod && !cible.hls && demandeNatif(q):
+		cible.genre = genreVodNatif
+	case demandeNatif(q):
+		// Direct ou HLS : client=natif n'a pas de sens, il est ignore (et retire du lien).
+		parametres = sansClient(parametres)
 	}
 	sess := session(req)
 	expire := a.maintenant().Add(a.castDuree()).Truncate(time.Second).UTC()
-	jeton := a.cast.Sceller(porteeCast, chargeCast{session: sess.ID, ressource: ressource, expire: expire}.encoder())
-	u := Prefixe + "/cast/" + jeton + "/" + chemin
-	if in.Parametres != "" {
-		u += "?" + in.Parametres
+	jeton := a.cast.Sceller(porteeCast, chargeCast{session: sess.ID, ressource: cible.ressource, expire: expire}.encoder())
+	u := Prefixe + "/cast/" + jeton + "/" + cible.chemin
+	if parametres != "" {
+		u += "?" + parametres
 	}
-	type_, _, _ := strings.Cut(ressource, ":")
-	a.inst.Compter("cast_liens_total", 1, "type", type_)
+	a.inst.Compter("cast_liens_total", 1, "type", cible.genre)
 	// Jamais le jeton : la session abregee, la ressource et l'expiration suffisent.
-	a.log.Info("lien de diffusion emis", "session", abreger(sess.ID), "ressource", ressource, "expire", expire.Format(time.RFC3339))
-	ecrireJSON(w, http.StatusOK, map[string]string{"url": u, "expire": expire.Format(time.RFC3339)})
+	a.log.Info("lien de diffusion emis", "session", abreger(sess.ID), "ressource", cible.ressource, "genre", cible.genre,
+		"expire", expire.Format(time.RFC3339))
+	rep := map[string]string{"url": u, "expire": expire.Format(time.RFC3339)}
+	if t := a.typeLien(req.Context(), cible, q); t != "" {
+		rep["type"] = t
+	}
+	ecrireJSON(w, http.StatusOK, rep)
 }
 
 func abreger(s string) string {
@@ -239,15 +351,91 @@ func (a *API) servirCast(w http.ResponseWriter, req *http.Request) {
 		refus("session terminee")
 		return
 	}
-	ctx := a.opt.Auth.ImposerSession(req.Context(), c.session)
-	if strings.HasPrefix(chemin, "live/") {
-		ctx = live.AvecPrefixe(ctx, Prefixe+"/cast/"+jeton+"/live")
+	dlna := req.Header.Get(enteteDemandeDLNA) == "1"
+	if chaine, ok := cheminTS(chemin); ok {
+		// Televiseur DLNA (US-48) : le direct en MPEG-TS continu, au nom de la session du jeton
+		// (meme moteur que la box Xtream). Un HEAD ne touche pas au fournisseur.
+		capacites := req.URL.Query().Get("cap")
+		if !reCapacitesTS.MatchString(capacites) {
+			capacites = xtreamCapacites
+		}
+		if dlna {
+			w = &reponseDLNA{ResponseWriter: w, fonctions: fonctionsDLNADirect}
+		}
+		a.directTS(w, req, fluxTS{session: c.session, chaine: chaine, capacites: capacites, origine: "cast",
+			demarre: func() { a.inst.Compter("cast_flux_total", 1, "type", genreLiveTS) }})
+		return
 	}
+	ctx := a.opt.Auth.ImposerSession(req.Context(), c.session)
 	r2 := req.Clone(ctx)
+	if q := req.URL.Query(); strings.HasPrefix(chemin, "vod/") && !strings.Contains(chemin, "/hls/") && demandeNatif(q) {
+		// Contenu relaye tel quel (US-48, comme /movie de la couche Xtream) : Range honore ;
+		// a une position (t=), le flux decale est fabrique, sans plage d'octets.
+		r2.Header.Set("X-Mytv-Client", vod.ClientNatif)
+		fonctions := fonctionsDLNAContenu
+		if demandeDecalee(q) {
+			r2.Header.Del("Range")
+			fonctions = fonctionsDLNADirect
+		}
+		if dlna {
+			w = &reponseDLNA{ResponseWriter: w, fonctions: fonctions}
+		}
+	}
+	if strings.HasPrefix(chemin, "live/") {
+		r2 = r2.WithContext(live.AvecPrefixe(ctx, Prefixe+"/cast/"+jeton+"/live"))
+	}
 	r2.URL.Path = Prefixe + "/" + chemin
 	r2.URL.RawPath = ""
 	a.mux.ServeHTTP(w, r2)
 }
+
+// ---------------------------------------------------------------- DLNA (US-48)
+
+const (
+	// enteteDemandeDLNA : un televiseur DLNA demande les fonctions du flux (« 1 »).
+	enteteDemandeDLNA = "getcontentFeatures.dlna.org"
+	// DLNA.ORG_OP : 01 = deplacement par plages d'octets (fichier tel quel), 00 = aucun (direct,
+	// flux decale fabrique). CI=0 : non converti. FLAGS : flux continu, transferts « streaming »
+	// et « background », version DLNA 1.5.
+	fonctionsDLNAContenu = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+	fonctionsDLNADirect  = "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+)
+
+// reponseDLNA ajoute les en-tetes DLNA a une reponse reussie (200, 206) ; une erreur part sans.
+// Les noms sont poses tels quels (casse DLNA d'usage) : certains televiseurs la comparent.
+type reponseDLNA struct {
+	http.ResponseWriter
+	fonctions string
+	ecrit     bool
+}
+
+func (r *reponseDLNA) WriteHeader(c int) {
+	if !r.ecrit {
+		r.ecrit = true
+		if c == http.StatusOK || c == http.StatusPartialContent {
+			h := r.ResponseWriter.Header()
+			h["transferMode.dlna.org"] = []string{"Streaming"}
+			h["contentFeatures.dlna.org"] = []string{r.fonctions}
+		}
+	}
+	r.ResponseWriter.WriteHeader(c)
+}
+
+func (r *reponseDLNA) Write(b []byte) (int, error) {
+	if !r.ecrit {
+		r.WriteHeader(http.StatusOK)
+	}
+	return r.ResponseWriter.Write(b)
+}
+
+func (r *reponseDLNA) Flush() {
+	if !r.ecrit {
+		r.WriteHeader(http.StatusOK)
+	}
+	_ = http.NewResponseController(r.ResponseWriter).Flush()
+}
+
+func (r *reponseDLNA) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func nouveauSceauCast(secret []byte) (*hls.Sceau, error) {
 	if len(secret) == 0 {
