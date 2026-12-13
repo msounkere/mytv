@@ -22,7 +22,8 @@ type relaisDirectFaux struct {
 	auth     func(*http.Request) (string, bool)
 	appels   int
 	occupe   bool
-	fige     bool // la fenetre n'avance plus (le fournisseur tarde a publier)
+	fige     bool          // la fenetre n'avance plus (le fournisseur tarde a publier)
+	bloque   chan struct{} // non nil : la playlist ne repond pas avant sa fermeture (ou l'abandon)
 	fins     []string
 	sessions map[string]bool
 }
@@ -32,6 +33,13 @@ func (r *relaisDirectFaux) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		http.Error(w, "session requise", http.StatusUnauthorized)
 		return
+	}
+	if b := r.bloque; b != nil && strings.HasSuffix(req.URL.Path, ".m3u8") {
+		select {
+		case <-b:
+		case <-req.Context().Done():
+			return
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -237,5 +245,60 @@ func TestXtreamDirectTSHEADSansRelais(t *testing.T) {
 	defer rel.mu.Unlock()
 	if rel.appels != 0 || len(rel.sessions) != 0 || len(rel.fins) != 0 {
 		t.Errorf("relais sollicite : %d playlists, sessions %v, fins %v", rel.appels, rel.sessions, rel.fins)
+	}
+}
+
+// La box ouvre une autre chaine (ou se reconnecte) avant d'avoir ferme le flux en cours : le
+// premier est arrete et sa place rendue AVANT que le second ne demande quoi que ce soit, pour
+// ne jamais tenir deux directs sur l'unique connexion du fournisseur.
+func TestXtreamDirectTSUnSeulParSession(t *testing.T) {
+	b, rel := nouveauBancTS(t)
+	srv := httptest.NewServer(b.x)
+	defer srv.Close()
+	ouvrir := func() *http.Response {
+		rep, err := http.Get(srv.URL + "/live/" + cheminIdent + "/100.ts")
+		if err != nil || rep.StatusCode != 200 {
+			t.Fatalf("%v %v", err, rep)
+		}
+		return rep
+	}
+	premier := ouvrir()
+	defer premier.Body.Close()
+	lu := bufio.NewReader(premier.Body)
+	if _, err := lu.ReadString(';'); err != nil {
+		t.Fatal(err)
+	}
+	second := ouvrir()
+	defer second.Body.Close()
+	// Le premier flux se termine (fin de corps) sans que la box ne coupe.
+	fini := make(chan error, 1)
+	go func() { _, err := io.Copy(io.Discard, lu); fini <- err }()
+	select {
+	case <-fini:
+	case <-time.After(5 * time.Second):
+		t.Fatal("le premier flux tourne toujours")
+	}
+	attendreQue(t, func() bool { rel.mu.Lock(); defer rel.mu.Unlock(); return len(rel.fins) >= 1 }, "place du premier rendue")
+	if _, err := bufio.NewReader(second.Body).ReadString(';'); err != nil {
+		t.Fatalf("le second flux ne joue pas : %v", err)
+	}
+}
+
+// Le fournisseur ne repond pas : la box recoit un 503 net AVANT son propre abandon (~15 s),
+// au lieu d'une attente muette.
+func TestXtreamDirectTSDemarrageBorne(t *testing.T) {
+	ancien := tsDemarrageMax
+	tsDemarrageMax = 300 * time.Millisecond
+	defer func() { tsDemarrageMax = ancien }()
+	b, rel := nouveauBancTS(t)
+	rel.bloque = make(chan struct{})
+	defer close(rel.bloque)
+	debut := time.Now()
+	w := b.get("/live/" + cheminIdent + "/100.ts")
+	if w.Code != 503 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("%d %q", w.Code, w.Header().Get("Retry-After"))
+	}
+	if d := time.Since(debut); d > 3*time.Second {
+		t.Errorf("reponse apres %v", d)
 	}
 }

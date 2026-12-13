@@ -703,3 +703,23 @@ func TestMesuresDemarrageEtCPU(t *testing.T) {
 		t.Logf("MESURE %s : playlist en %v ; CPU enfants (ffprobe + ffmpeg) sur ~%v de vie : %v", c.nom, delai, time.Since(debut).Round(100*time.Millisecond), cpu)
 	}
 }
+
+// Un 401/403 sur le premier segment pendant le demarrage d'une conversion (adresse de segment
+// expiree) n'est PAS un abonnement refuse : 503 a retenter, comme sur la route des segments.
+func TestAmorce403NEstPasUnRefusDuCompte(t *testing.T) {
+	b := nouveauBancConversion(t, optionsBanc{formats: map[string]formatTest{"201": formatH264AC3}})
+	if r := b.playlist("201", "s1", "?forcer=audio"); r.Code != 200 {
+		t.Fatal(r.Code)
+	}
+	b.relais.FinDeLecture("s1", "201")
+	b.aucunResidu(t)
+	b.faux.Programmer(fauxiptv.Panne{Cible: fauxiptv.CibleSegment, Statut: 403})
+	rec := b.playlist("201", "s2", "?forcer=audio")
+	if rec.Code != 503 || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("HTTP %d (%s) : %s", rec.Code, rec.Header().Get("X-Mytv-Erreur"), rec.Body.String())
+	}
+	if e := rec.Header().Get("X-Mytv-Erreur"); strings.Contains(e, "compte") && e != "compte_occupe" {
+		t.Errorf("signale comme refus du compte : %q", e)
+	}
+	b.aucunResidu(t)
+}

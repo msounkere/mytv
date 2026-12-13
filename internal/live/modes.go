@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"mytv/internal/domain"
 	"mytv/internal/occupation"
 	"mytv/internal/remux"
 )
@@ -240,6 +241,12 @@ func (r *Relais) repondreErreurTranscodage(w http.ResponseWriter, req *http.Requ
 		r.opt.Occupation.RepondreCode(w, r.demande(req.Context(), chaine), occupation.CodeOccupe)
 	case errors.Is(err, ErrTranscodageImpossible):
 		reponseJSON(w, http.StatusBadGateway, "transcodage_impossible", "conversion du flux impossible", string(mode))
+	case errors.Is(err, domain.ErrIdentifiants):
+		// 401/403 sur le premier SEGMENT (amorce) : la playlist, elle, vient d'etre acceptee avec
+		// les memes identifiants ; c'est une adresse de segment expiree (comme sur la route des
+		// segments), pas un abonnement refuse. Le lecteur reessaie (13/12 20:32 : « abonnement
+		// expire » affiche et compte signale refuse a tort).
+		r.opt.Occupation.RepondreCode(w, r.demande(req.Context(), chaine), occupation.CodeOccupe)
 	default:
 		if r.refusFournisseur(w, err) {
 			return

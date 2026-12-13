@@ -13,6 +13,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -31,6 +32,8 @@ const (
 	// reconnexion toutes les 30 s). Il est remplace, a chaque envoi, par celui-ci : un flux vivant
 	// n'est jamais coupe, une box qui ne lit plus est liberee (et la place du fournisseur rendue).
 	tsDelaiEcriture = 20 * time.Second
+	// tsRelaisMax : attente maximale de l'arret du flux precedent de la meme session.
+	tsRelaisMax = 5 * time.Second
 	// tsEchecsMax : playlists ratees de suite avant d'abandonner (la box se reconnectera).
 	tsEchecsMax = 6
 )
@@ -146,7 +149,14 @@ func (a *API) directTS(w http.ResponseWriter, req *http.Request, f fluxTS) {
 		return
 	}
 	numero := f.chaine
-	ctx := a.opt.Auth.ImposerSession(req.Context(), f.session)
+	// Un seul direct par session : la box qui zappe (ou se reconnecte) ouvre le nouveau flux
+	// AVANT d'avoir ferme l'ancien ; les deux boucles se disputaient alors l'unique connexion
+	// du fournisseur (chaque playlist de l'une annulait les sondes et ffmpeg de l'autre).
+	base, annuler := context.WithCancel(req.Context())
+	defer annuler()
+	rendre := a.prendreFluxTS(f.session, annuler)
+	defer rendre() // en dernier : apres FinDeLecture, pour que le flux suivant parte d'une place rendue
+	ctx := a.opt.Auth.ImposerSession(base, f.session)
 	playlist := Prefixe + "/live/" + numero + ".m3u8?cap=" + f.capacites
 	flusher, _ := w.(http.Flusher)
 	rc := http.NewResponseController(w)
@@ -166,7 +176,23 @@ func (a *API) directTS(w http.ResponseWriter, req *http.Request, f fluxTS) {
 	}()
 	for ctx.Err() == nil {
 		pl := &reponseMemoire{h: http.Header{}}
-		a.opt.Live.ServeHTTP(pl, demandeRelais(ctx, playlist))
+		if !commence {
+			// Demarrage borne : un 503 avant que la box n'abandonne d'elle-meme.
+			dctx, fin := context.WithTimeout(ctx, tsDemarrageMax)
+			a.opt.Live.ServeHTTP(pl, demandeRelais(dctx, playlist))
+			depasse := errors.Is(dctx.Err(), context.DeadlineExceeded)
+			fin()
+			if ctx.Err() != nil {
+				return
+			}
+			if depasse && pl.statut != http.StatusOK {
+				w.Header().Set("Retry-After", "5")
+				http.Error(w, "direct trop long a demarrer chez le fournisseur", http.StatusServiceUnavailable)
+				return
+			}
+		} else {
+			a.opt.Live.ServeHTTP(pl, demandeRelais(ctx, playlist))
+		}
 		if pl.statut == 0 {
 			pl.statut = http.StatusOK
 		}
@@ -296,5 +322,46 @@ func attendre(ctx context.Context, d time.Duration) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// tsDemarrageMax : delai pour que le premier octet parte. Une box abandonne vers 15 s sans
+// rien recevoir, mais sa demande a deja occupe le fournisseur ; au-dela, on lui repond un 503
+// net (13/12 : dizaines d'essais « 0 octet, 15 s » qui entretenaient les refus 407). Variable
+// pour les tests.
+var tsDemarrageMax = 12 * time.Second
+
+// fluxTSEnCours : un direct MPEG-TS continu d'une session.
+type fluxTSEnCours struct {
+	annuler context.CancelFunc
+	fini    chan struct{}
+}
+
+// prendreFluxTS inscrit le flux de la session et arrete le precedent (meme session), en
+// attendant qu'il ait rendu sa place (au plus tsRelaisMax). La fonction rendue retire
+// l'inscription ; elle est a appeler quand le flux est entierement termine.
+func (a *API) prendreFluxTS(session string, annuler context.CancelFunc) func() {
+	moi := &fluxTSEnCours{annuler: annuler, fini: make(chan struct{})}
+	a.fluxTS.mu.Lock()
+	if a.fluxTS.m == nil {
+		a.fluxTS.m = map[string]*fluxTSEnCours{}
+	}
+	precedent := a.fluxTS.m[session]
+	a.fluxTS.m[session] = moi
+	a.fluxTS.mu.Unlock()
+	if precedent != nil {
+		precedent.annuler()
+		select {
+		case <-precedent.fini:
+		case <-time.After(tsRelaisMax):
+		}
+	}
+	return func() {
+		close(moi.fini)
+		a.fluxTS.mu.Lock()
+		if a.fluxTS.m[session] == moi {
+			delete(a.fluxTS.m, session)
+		}
+		a.fluxTS.mu.Unlock()
 	}
 }

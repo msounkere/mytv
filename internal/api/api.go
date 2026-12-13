@@ -163,6 +163,12 @@ type API struct {
 	cast   *hls.Sceau      // jetons des liens de diffusion (nil : non active)
 	inst   domain.Instrumentation
 
+	// fluxTS : le direct MPEG-TS continu en cours, par session (voir prendreFluxTS).
+	fluxTS struct {
+		mu sync.Mutex
+		m  map[string]*fluxTSEnCours
+	}
+
 	// logos : repli de logos du guide, garde en memoire (voir logosEPG).
 	logos struct {
 		sync.Mutex
