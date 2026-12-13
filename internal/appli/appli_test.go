@@ -344,7 +344,8 @@ func TestInterfaceServieDepuisUnDossier(t *testing.T) {
 	cfg.Serveur.UIDossier = ui
 	d = lancer(t, cfg)
 
-	for chemin, attendu := range map[string]int{"/": 200, "/chaines/42": 200, "/assets/app.js": 200, "/assets/": 404, "/absent.js": 404, "/assets": 200} {
+	for chemin, attendu := range map[string]int{"/": 200, "/chaines/42": 200, "/assets/app.js": 200, "/assets/": 404, "/absent.js": 404, "/assets": 200,
+		"/assets/absent.js": 404, "/lecture/series:iptva:1420095.mkv": 200, "/fiche/vod:iptva:5521.mp4": 200} {
 		code, _ := d.req(t, "GET", chemin, "")
 		if code != attendu {
 			t.Errorf("%s : %d (attendu %d)", chemin, code, attendu)

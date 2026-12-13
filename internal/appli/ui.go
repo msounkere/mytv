@@ -10,8 +10,10 @@ import (
 )
 
 // interfaceStatique sert le build de l'interface (dossier configure). Un dossier
-// n'est jamais liste ; tout chemin sans extension retombe sur index.html (routage
-// cote client) ; un fichier absent AVEC extension reste un 404.
+// n'est jamais liste. Un fichier absent reste un 404 s'il est a la racine (favicon.ico)
+// ou sous un dossier du build (assets/...) ; tout autre chemin est une route du client
+// et retombe sur index.html, meme avec un point : les identifiants en portent
+// (/lecture/series:iptva:1420095.mkv, 13/12 : 404 a chaque rafraichissement).
 //
 // En-tetes : CSP restrictive (aucun script ou style tiers ; les images viennent
 // toutes de ce service, qui relaie les logos du fournisseur par /api/v1/image/<jeton> :
@@ -42,7 +44,7 @@ func interfaceStatique(dossier string, hsts bool) http.Handler {
 		switch {
 		case err == nil && !info.IsDir():
 			// fichier existant
-		case path.Ext(p) == "":
+		case path.Ext(p) == "" || !fichierDuBuild(racine, p):
 			p = "/index.html" // route du client
 		default:
 			http.NotFound(w, req)
@@ -67,4 +69,15 @@ func interfaceStatique(dossier string, hsts bool) http.Handler {
 		}
 		http.ServeContent(w, req, path.Base(p), st.ModTime(), rs)
 	})
+}
+
+// fichierDuBuild : le chemin designe-t-il un fichier du build (racine, ou sous l'un de ses
+// dossiers) plutot qu'une route du client ?
+func fichierDuBuild(racine fs.FS, p string) bool {
+	premier, reste, sousDossier := strings.Cut(strings.TrimPrefix(p, "/"), "/")
+	if !sousDossier || reste == "" {
+		return true
+	}
+	info, err := fs.Stat(racine, premier)
+	return err == nil && info.IsDir()
 }
