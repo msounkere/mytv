@@ -30,7 +30,7 @@ func (s *Service) remuxer(ctx context.Context, w http.ResponseWriter, req *http.
 		h := w.Header()
 		h.Set("Content-Type", "video/mp4")
 		if info.natif {
-			h.Set("Content-Type", "video/x-matroska")
+			h.Set("Content-Type", TypeNatifDecale)
 		}
 		h.Set("Accept-Ranges", "none")
 		h.Set("Cache-Control", "private, no-store")

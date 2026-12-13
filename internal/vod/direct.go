@@ -362,11 +362,24 @@ func typeContenu(extension string, brut bool) string {
 	if !brut {
 		return "video/mp4"
 	}
+	if t := TypeNatif(extension); t != "" {
+		return t
+	}
+	return "application/octet-stream"
+}
+
+// TypeNatif : le type MIME d'un fichier relaye tel quel, d'apres l'extension du conteneur connue
+// au catalogue ; vide si elle est inconnue. C'est le type que sert Servir a un client natif (sans
+// reprise a une position) : la demande de lien de diffusion (US-48) l'annonce d'avance au
+// televiseur, qui le recopie dans sa description DLNA.
+func TypeNatif(extension string) string {
 	switch strings.ToLower(extension) {
 	case "mkv":
 		return "video/x-matroska"
 	case "mp4", "m4v":
 		return "video/mp4"
+	case "avi":
+		return "video/x-msvideo"
 	case "mov":
 		return "video/quicktime"
 	case "webm":
@@ -374,8 +387,12 @@ func typeContenu(extension string, brut bool) string {
 	case "ts":
 		return "video/mp2t"
 	}
-	return "application/octet-stream"
+	return ""
 }
+
+// TypeNatifDecale : le type d'un flux natif repris a une position (?t=) : ffmpeg recopie tout en
+// MKV (TacheRemux.Matroska), quel que soit le conteneur d'origine.
+const TypeNatifDecale = "video/x-matroska"
 
 // pageErreurFournisseur : une page HTML a la place d'un fichier video (le fournisseur refuse le
 // contenu ; essai reel du 09/12 : 200, text/html, chunked, 0 octet, X-Error-Cache).
