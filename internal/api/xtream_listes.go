@@ -128,11 +128,20 @@ func (a *API) groupesMytv(ctx context.Context, sx sessionXtream, t domain.TypeEx
 			}
 		}
 		ajouter(liste)
-		// Une serie est « en cours » des qu'un de ses episodes a ete lu : la plus recente d'abord.
+		// Une serie est « en cours » des qu'un de ses episodes a ete vraiment regarde (2 min, comme
+		// un film) : la plus recente d'abord. Un episode ouvert puis quitte aussitot (mauvaise
+		// langue, clic par erreur) n'y met plus la serie (13/12 : sept series sans rapport).
 		enCours := groupeMytv{id: catEnCoursSeries, nom: "▶ En cours"}
+		historique := a.historiqueXtream(ctx, profil)
+		regardees := map[domain.ContenuID]bool{}
+		for _, l := range historique {
+			if l.Serie != "" && l.Position >= seuilRegarde {
+				regardees[l.Serie] = true
+			}
+		}
 		vues := map[domain.ContenuID]bool{}
-		for _, l := range a.historiqueXtream(ctx, profil) {
-			if l.Serie == "" || vues[l.Serie] || len(enCours.contenus) >= xtreamEnCoursMax {
+		for _, l := range historique {
+			if l.Serie == "" || !regardees[l.Serie] || vues[l.Serie] || len(enCours.contenus) >= xtreamEnCoursMax {
 				continue
 			}
 			vues[l.Serie] = true
@@ -158,9 +167,12 @@ func (a *API) historiqueXtream(ctx context.Context, profil string) []domain.Lect
 	return ls
 }
 
+// seuilRegarde : en deca, un contenu a ete ouvert, pas regarde.
+const seuilRegarde = 2 * time.Minute
+
 // entame : un film commence (plus de 2 min) et pas fini (moins de 92 % de sa duree).
 func entame(l domain.Lecture) bool {
-	return l.Duree > 0 && l.Position >= 2*time.Minute && l.Position < l.Duree*92/100
+	return l.Duree > 0 && l.Position >= seuilRegarde && l.Position < l.Duree*92/100
 }
 
 // numeroReprise : l'identifiant Xtream de reprise d'un film ; "" si son numero ne s'y prete pas.

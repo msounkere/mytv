@@ -510,6 +510,11 @@ func TestXtreamCategoriesMytv(t *testing.T) {
 	if c := b.get("/player_api.php?" + identXtream + "&action=get_vod_info&vod_id=1000000005").Body.String(); !strings.Contains(c, `"stream_id":1000000005`) || !strings.Contains(c, `"container_extension":"mkv"`) || !strings.Contains(c, `"name":"Film 5"`) {
 		t.Errorf("fiche de reprise : %s", c)
 	}
+	// Un episode ouvert une minute ne met pas la serie « En cours » ; un episode regarde, si.
+	if c := b.get("/player_api.php?" + identXtream + "&action=get_series_categories").Body.String(); !strings.Contains(c, `"990004"`) || strings.Contains(c, `"990005"`) {
+		t.Errorf("serie seulement ouverte : %s", c)
+	}
+	_ = b.etat.EnregistrerLecture(ctx, moi.ID, domain.Lecture{Contenu: "a:9002.mkv", Serie: "a:s9", Position: 5 * time.Minute, Duree: 40 * time.Minute, Vu: time.Now().Add(-time.Hour)})
 	if c := b.get("/player_api.php?" + identXtream + "&action=get_series_categories").Body.String(); !strings.Contains(c, `"990004"`) || !strings.Contains(c, `"990005"`) {
 		t.Errorf("categories series : %s", c)
 	}
