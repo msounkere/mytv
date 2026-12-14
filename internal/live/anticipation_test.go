@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mytv/internal/domain"
+	"mytv/internal/hls"
 )
 
 // amontAnticipation : playlist de 5 segments (s1..s5) ; chaque segment compte ses
@@ -222,4 +223,100 @@ func TestAnticipationAnnuleeAuZappingEtEnFin(t *testing.T) {
 	}
 	b.relais.FinDeLecture("s1", "100")
 	attendreAnticip(t, "anticipations annulees en fin de lecture", func() bool { return enVol() == 0 })
+}
+
+// Une playlist de l'ancienne chaine qui finit APRES un zapping ne relance pas d'anticipation :
+// ni apres un zapping d'une autre session (une seule connexion), ni quand la session elle-meme
+// lit deja une autre chaine.
+func TestAnticipationPasSurLAncienneChaineApresZapping(t *testing.T) {
+	a := &amontAnticipation{}
+	b := nouveauBanc(t, a.handler(), func(o *Options) {
+		avecAnticipation(o)
+		o.Live.Anticipation.Desactivee = true // la playlist ne lance rien : on appelle anticiper a la main
+	})
+	chaineSeg(t, b, "100")
+	b.relais.opt.Live.Anticipation.Desactivee = false
+	segs := []hls.Cible{{URL: b.amont.URL + "/live/s4.ts", Cle: "c4"}, {URL: b.amont.URL + "/live/s5.ts", Cle: "c5"}}
+	bail := &bailFactice{}
+
+	b.relais.zapper(context.Background(), "200") // une autre session demande 200
+	b.relais.anticiper("s1", "100", segs, bail)
+	b.relais.zapper(context.Background(), "100")
+	b.relais.noterLecture("s1", "200") // la session elle-meme lit 200
+	b.relais.anticiper("s1", "100", segs, bail)
+	time.Sleep(100 * time.Millisecond)
+	if a.nb("s4.ts")+a.nb("s5.ts") != 0 {
+		t.Fatalf("anticipation de l'ancienne chaine apres zapping : s4=%d s5=%d", a.nb("s4.ts"), a.nb("s5.ts"))
+	}
+	b.relais.noterLecture("s1", "100")
+	b.relais.anticiper("s1", "100", segs, bail)
+	attendreAnticip(t, "anticipation sur la chaine courante", func() bool { return a.nb("s4.ts") == 1 })
+}
+
+// L'anticipation ne prend jamais la derniere place du semaphore amont : une playlist ou un
+// segment du lecteur ne l'attend jamais.
+func TestAnticipationLaisseUnePlaceAuLecteur(t *testing.T) {
+	a := &amontAnticipation{}
+	b := nouveauBanc(t, a.handler(), avecAnticipation) // 3 places
+	b.relais.amont <- struct{}{}
+	b.relais.amont <- struct{}{} // il n'en reste qu'une : elle est pour le lecteur
+	chaineSeg(t, b, "100")
+	time.Sleep(100 * time.Millisecond)
+	if n := a.nb("s3.ts") + a.nb("s4.ts") + a.nb("s5.ts"); n != 0 {
+		t.Fatalf("%d anticipations sur la derniere place du semaphore", n)
+	}
+	if len(b.relais.amont) != 2 {
+		t.Fatalf("place non rendue : %d occupees", len(b.relais.amont))
+	}
+	<-b.relais.amont
+	<-b.relais.amont
+	chaineSeg(t, b, "100")
+	attendreAnticip(t, "anticipations avec des places libres", func() bool { return a.nb("s3.ts") == 1 && a.nb("s4.ts") == 1 })
+}
+
+// Un segment anticipe suit la meme limite de taille que le cache du lecteur (une part du cache).
+func TestAnticipationMemeLimiteDeTailleQueLeLecteur(t *testing.T) {
+	a := &amontAnticipation{}
+	b := nouveauBanc(t, a.handler(), func(o *Options) {
+		avecAnticipation(o)
+		o.Live.CacheSegments.Octets = 14 // part : 7 octets < « TS-s3.ts » (8)
+		o.Live.PartMaxSegment = 2
+	})
+	chaineSeg(t, b, "100")
+	attendreAnticip(t, "anticipations terminees", func() bool {
+		b.relais.ant.mu.Lock()
+		defer b.relais.ant.mu.Unlock()
+		return a.nb("s4.ts") == 1 && len(b.relais.ant.enVol) == 0
+	})
+	if n, _ := b.relais.segments.taille(); n != 0 {
+		t.Fatalf("%d segment(s) anticipe(s) au-dela de la limite du lecteur", n)
+	}
+}
+
+// La fin de lecture d'une session n'arrete pas les anticipations d'une chaine qu'une autre
+// session lit encore.
+func TestAnticipationFinDUneSessionPasDesAutres(t *testing.T) {
+	a := &amontAnticipation{porte: make(chan struct{})}
+	defer close(a.porte)
+	b := nouveauBanc(t, a.handler(), func(o *Options) {
+		avecAnticipation(o)
+		o.Reseau.DelaiSegment = config.Duree(30 * time.Second)
+	})
+	enVol := func() int {
+		b.relais.ant.mu.Lock()
+		defer b.relais.ant.mu.Unlock()
+		return len(b.relais.ant.enVol)
+	}
+	chaineSeg(t, b, "100")
+	if rec := b.playlist("100", "s2"); rec.Code != 200 {
+		t.Fatalf("playlist s2 : %d", rec.Code)
+	}
+	attendreAnticip(t, "anticipations en vol", func() bool { return enVol() == 2 })
+	b.relais.FinDeLecture("s2", "100")
+	time.Sleep(30 * time.Millisecond)
+	if enVol() != 2 {
+		t.Fatalf("la fin de s2 a annule les anticipations que s1 lit encore")
+	}
+	b.relais.FinDeLecture("s1", "100")
+	attendreAnticip(t, "plus personne : anticipations annulees", func() bool { return enVol() == 0 })
 }

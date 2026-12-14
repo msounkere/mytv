@@ -32,9 +32,17 @@ import (
 //   - l'abonnement n'a qu'une connexion : changer de chaine (zapper) ou quitter la lecture
 //     ANNULE les anticipations des autres chaines, pour que le fournisseur ne voie jamais deux
 //     chaines a la fois ;
+//   - une anticipation ne part que si la session qui l'a declenchee lit ENCORE cette chaine et
+//     si c'est la chaine du dernier zapping (verifie sous verrou : une playlist de l'ancienne
+//     chaine qui finit apres le zapping ne relance rien) ;
 //   - l'anticipation ne part que si la chaine a moins de `simultanes` telechargements en cours,
 //     ceux du lecteur compris ; un segment demande par le lecteur, lui, n'attend jamais une
-//     place (au pire trois segments a la fois, sous le semaphore amont).
+//     place ;
+//   - elle ne prend une place du semaphore amont que si elle est libre tout de suite ET qu'il
+//     en reste une apres elle : elle n'est jamais devant une playlist ou un segment du lecteur ;
+//   - un segment anticipe obeit a la meme limite de taille que le cache du chemin normal ;
+//   - la fin de lecture d'une session n'arrete les anticipations de la chaine que si plus
+//     aucune session ne la lit.
 
 // segmentsAnticipes : segments les plus recents de la playlist a anticiper. Le lecteur
 // demarre trois segments derriere le direct (liveSyncDurationCount) : ce sont eux.
@@ -55,6 +63,10 @@ type anticipations struct {
 	enVol     map[string]*vol      // cle de cache -> anticipation en cours
 	parChaine map[string]int       // telechargements de segments en cours, lecteur compris
 	seul      map[string]time.Time // chaine -> un seul telechargement jusqu'a cette heure
+	// zappee : chaine du dernier zapping ; seule elle peut etre anticipee. « aucune » au depart :
+	// tant que rien n'a zappe, toute chaine est permise.
+	zappee string
+	aZappe bool
 }
 
 func nouvellesAnticipations() *anticipations {
@@ -66,6 +78,7 @@ func nouvellesAnticipations() *anticipations {
 func (r *Relais) annulerAnticipationsSauf(chaine string) {
 	r.ant.mu.Lock()
 	defer r.ant.mu.Unlock()
+	r.ant.zappee, r.ant.aZappe = chaine, true
 	for _, v := range r.ant.enVol {
 		if v.chaine != chaine {
 			v.annuler()
@@ -73,7 +86,8 @@ func (r *Relais) annulerAnticipationsSauf(chaine string) {
 	}
 }
 
-// annulerAnticipationsDe arrete les anticipations de `chaine` (fin de lecture).
+// annulerAnticipationsDe arrete les anticipations de `chaine` (fin de lecture : l'appelant a
+// verifie que plus aucune session ne la lit).
 func (r *Relais) annulerAnticipationsDe(chaine string) {
 	r.ant.mu.Lock()
 	defer r.ant.mu.Unlock()
@@ -101,13 +115,23 @@ func bailActif(b domain.Bail) bool {
 // anticiper lance, sans attendre, le telechargement des segments recents absents du cache.
 // Appele a chaque playlist servie en mode direct, avec le bail de la lecture : chaque
 // telechargement passe par lui (renouvele), comme toute requete au fournisseur.
-func (r *Relais) anticiper(chaine string, segs []hls.Cible, bail domain.Bail) {
+func (r *Relais) anticiper(session, chaine string, segs []hls.Cible, bail domain.Bail) {
 	if r.opt.Live.Anticipation.Desactivee || len(segs) == 0 || !bailActif(bail) {
 		return
 	}
 	epoque := strconv.Itoa(r.epoque(chaine))
+	// Ordre des verrous : r.mu puis r.ant.mu (FinDeLecture fait de meme). Tenir r.mu pendant
+	// l'enregistrement garantit qu'une fin de lecture ou un zapping vu ici ne laisse rien partir.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if l, ok := r.courante[session]; !ok || l.chaine != chaine {
+		return // la session a quitte la chaine depuis cette playlist
+	}
 	r.ant.mu.Lock()
 	defer r.ant.mu.Unlock()
+	if r.ant.aZappe && r.ant.zappee != chaine {
+		return // une autre chaine a ete demandee depuis : une seule connexion
+	}
 	for _, s := range segs[max(0, len(segs)-segmentsAnticipes):] {
 		if r.ant.parChaine[chaine] >= r.simultanes(chaine) {
 			return
@@ -151,7 +175,11 @@ func (r *Relais) telechargerAnticipe(ctx context.Context, s hls.Cible, cle strin
 	}
 	bail.Renouveler()
 	debut := time.Now()
-	rep, fin, err := r.requete(ctx, s.URL, http.Header{}, r.opt.Reseau.DelaiSegment.Std())
+	rep, fin, err := r.requeteFacultative(ctx, s.URL, http.Header{}, r.opt.Reseau.DelaiSegment.Std())
+	if errors.Is(err, errSemaphorePlein) {
+		r.inst.Compter("live_segments_anticipes_total", 1, "resultat", "sans_place")
+		return
+	}
 	refus := func(detail string) {
 		// Le fournisseur refuse : plus qu'un telechargement a la fois sur cette chaine.
 		r.ant.mu.Lock()
@@ -181,8 +209,9 @@ func (r *Relais) telechargerAnticipe(ctx context.Context, s hls.Cible, cle strin
 		refus("HTTP " + strconv.Itoa(rep.StatusCode))
 		return
 	}
-	corps, err := io.ReadAll(io.LimitReader(rep.Body, int64(r.opt.Live.CacheSegments.Octets)+1))
-	if err != nil || len(corps) > r.opt.Live.CacheSegments.Octets ||
+	limite := r.limiteSegmentCache()
+	corps, err := io.ReadAll(io.LimitReader(rep.Body, limite+1))
+	if err != nil || int64(len(corps)) > limite ||
 		(rep.ContentLength > 0 && int64(len(corps)) != rep.ContentLength) {
 		r.inst.Compter("live_segments_anticipes_total", 1, "resultat", "incomplet")
 		return

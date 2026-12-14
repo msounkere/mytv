@@ -317,12 +317,25 @@ type liberateurSi interface {
 // tardif de l'ancienne chaine ne fait rien). Idempotent, sans erreur.
 func (r *Relais) FinDeLecture(session, chaine string) {
 	r.arreterTranscodageDe(session, chaine)
-	r.annulerAnticipationsDe(chaine)
 	r.mu.Lock()
 	l, ok := r.courante[session]
 	encore := ok && l.chaine == chaine
 	if encore {
 		delete(r.courante, session)
+	}
+	// Les anticipations de la chaine servent aussi les autres sessions qui la lisent : elles ne
+	// s'arretent que si plus personne ne la lit. Sous r.mu (puis r.ant.mu, meme ordre que
+	// anticiper) : une playlist qui finit apres cette fin ne relance rien.
+	personne := true
+	now := r.opt.Horloge()
+	for _, autre := range r.courante {
+		if autre.chaine == chaine && now.Sub(autre.vue) <= r.opt.Bail.TTL.Std() {
+			personne = false
+			break
+		}
+	}
+	if personne {
+		r.annulerAnticipationsDe(chaine)
 	}
 	r.mu.Unlock()
 	if !encore {

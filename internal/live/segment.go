@@ -178,12 +178,18 @@ func (r *Relais) routeSegment(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
+// limiteSegmentCache : taille maximale d'un segment garde en cache (chemin du lecteur comme
+// anticipation) : une part du cache, pour qu'un gros segment ne le vide pas a lui seul.
+func (r *Relais) limiteSegmentCache() int64 {
+	return int64(r.opt.Live.CacheSegments.Octets / r.opt.Live.PartMaxSegment)
+}
+
 // copier envoie le corps au client en flux, et en garde une copie si le segment
 // est complet et de taille raisonnable (pour servir un nouvel essai du lecteur sans
 // retourner chez le fournisseur). Il dit si la copie est complete et si le CLIENT
 // est parti (ecriture en echec ou requete annulee).
 func (r *Relais) copier(w http.ResponseWriter, ctx context.Context, rep *http.Response, garder bool, cle, typ string) (complet, clientParti bool) {
-	limite := int64(r.opt.Live.CacheSegments.Octets / r.opt.Live.PartMaxSegment)
+	limite := r.limiteSegmentCache()
 	if rep.ContentLength > limite {
 		garder = false
 	}

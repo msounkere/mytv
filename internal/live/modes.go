@@ -163,7 +163,7 @@ func (r *Relais) routePlaylist(w http.ResponseWriter, req *http.Request) {
 	// Les segments recents partent des maintenant (pas ceux d'une playlist de secours, trop
 	// ancienne : leurs adresses expirent chez le fournisseur).
 	if !secours {
-		r.anticiper(chaine, pl.segs, bail)
+		r.anticiper(sessionDe(req), chaine, pl.segs, bail)
 	}
 }
 

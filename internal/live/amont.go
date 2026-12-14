@@ -56,6 +56,34 @@ func (r *Relais) requete(ctx context.Context, cible string, entetes http.Header,
 	return rep, func() { annuler(); <-r.amont }, nil
 }
 
+// errSemaphorePlein : requeteFacultative n'a pas trouve de place libre (voir ci-dessous).
+var errSemaphorePlein = errors.New("semaphore amont : pas de place libre pour une requete facultative")
+
+// requeteFacultative est requete pour un travail qui peut renoncer (anticipation) : elle ne
+// prend une place du semaphore que si elle est libre tout de suite ET qu'il en reste au moins
+// une apres elle, pour qu'une playlist ou un segment demande par le lecteur n'attende jamais
+// derriere elle. Sinon errSemaphorePlein, sans rien demander au fournisseur.
+func (r *Relais) requeteFacultative(ctx context.Context, cible string, entetes http.Header, delai time.Duration) (*http.Response, context.CancelFunc, error) {
+	select {
+	case r.amont <- struct{}{}:
+	default:
+		return nil, nil, errSemaphorePlein
+	}
+	if len(r.amont) >= cap(r.amont) {
+		// On a pris la derniere : on la rend (un lecteur bloque a cet instant repart aussitot).
+		<-r.amont
+		return nil, nil, errSemaphorePlein
+	}
+	ctx2, annuler := context.WithTimeout(ctx, delai)
+	rep, err := r.opt.Fournisseur.Requete(ctx2, cible, entetes)
+	if err != nil {
+		annuler()
+		<-r.amont
+		return nil, nil, err
+	}
+	return rep, func() { annuler(); <-r.amont }, nil
+}
+
 // attendre dort `d` ou jusqu'a l'annulation du contexte.
 func attendre(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
