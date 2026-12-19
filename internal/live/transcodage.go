@@ -89,12 +89,15 @@ type demarrage struct {
 	bail            domain.Bail
 }
 
+// conversions : un ffmpeg au plus PAR CHAINE (plusieurs appareils peuvent lire des chaines
+// differentes en meme temps, chacun sur sa place du fournisseur) ; le nombre total de
+// ffmpeg est borne par remux.processus_max (Lanceur).
 type conversions struct {
-	mu        sync.Mutex
-	courant   *transcodage
-	demarrage *demarrage
-	sceau     *hls.Sceau
-	dossier   string // absolu
+	mu         sync.Mutex
+	actifs     map[string]*transcodage // chaine -> ffmpeg qui la convertit
+	demarrages map[string]*demarrage   // chaine -> lancement en cours
+	sceau      *hls.Sceau
+	dossier    string // absolu
 }
 
 // preparerConversions supprime les orphelins d'un arret brutal et
@@ -118,7 +121,7 @@ func preparerConversions(opt Options) (*conversions, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &conversions{sceau: sceau, dossier: dossier}, nil
+	return &conversions{actifs: map[string]*transcodage{}, demarrages: map[string]*demarrage{}, sceau: sceau, dossier: dossier}, nil
 }
 
 func (r *Relais) conversionActive() bool { return r.opt.Lanceur != nil && r.tc != nil }
@@ -134,7 +137,8 @@ func (r *Relais) transcodageActifDe(chaine string) bool {
 	}
 	r.tc.mu.Lock()
 	defer r.tc.mu.Unlock()
-	return r.tc.courant != nil && r.tc.courant.chaine == chaine && r.tc.courant.vivant()
+	t := r.tc.actifs[chaine]
+	return t != nil && t.vivant()
 }
 
 func (r *Relais) transcodageDe(chaine string) *transcodage {
@@ -143,42 +147,77 @@ func (r *Relais) transcodageDe(chaine string) *transcodage {
 	}
 	r.tc.mu.Lock()
 	defer r.tc.mu.Unlock()
-	if r.tc.courant != nil && r.tc.courant.chaine == chaine {
-		return r.tc.courant
-	}
-	return nil
+	return r.tc.actifs[chaine]
 }
 
-// zapper est appele a chaque playlist, AVANT tout contact avec le fournisseur : il n'a
-// qu'une connexion, donc l'ancienne chaine (sonde, lancement ou ffmpeg) doit avoir fini
-// de lui parler quand la nouvelle commence.
+// zapper est appele a chaque playlist, AVANT tout contact avec le fournisseur, une fois
+// la chaine notee pour la session (noterLecture). Ce que plus AUCUNE session ne lit (sonde,
+// anticipation, lancement ou ffmpeg) s'arrete : la place que la session vient de quitter
+// doit avoir fini de parler au fournisseur quand la nouvelle chaine commence.
+//
+// POURQUOI « plus aucune session » et pas « toute autre chaine » : avec plusieurs places
+// (connexions_max > 1), la playlist d'un appareil n'est pas un zapping des autres. Le
+// 19/12, chaque playlist d'une box annulait le lancement de la conversion de Chrome.
 func (r *Relais) zapper(ctx context.Context, chaine string) {
-	r.annulerSondesSauf(chaine)
-	r.annulerAnticipationsSauf(chaine)
+	lues := r.chainesLues(chaine)
+	r.annulerSondesSauf(lues)
+	r.annulerAnticipationsSauf(chaine, lues)
 	if r.tc == nil {
 		return
 	}
+	var attendus []*demarrage
+	var arretes []*transcodage
 	r.tc.mu.Lock()
-	d := r.tc.demarrage
-	if d != nil && d.chaine != chaine {
-		d.annule()
-	} else {
-		d = nil
+	for c, d := range r.tc.demarrages {
+		if _, lue := lues[c]; !lue {
+			d.annule()
+			attendus = append(attendus, d)
+		}
+	}
+	for c, t := range r.tc.actifs {
+		if _, lue := lues[c]; !lue {
+			arretes = append(arretes, t)
+		}
 	}
 	r.tc.mu.Unlock()
-	if d != nil {
+	for _, d := range attendus {
 		select {
 		case <-d.fini:
 		case <-ctx.Done():
 			return
 		}
 	}
-	r.tc.mu.Lock()
-	cur := r.tc.courant
-	r.tc.mu.Unlock()
-	if cur != nil && cur.chaine != chaine {
-		r.arreterTranscodage(cur)
+	for _, t := range arretes {
+		r.arreterTranscodage(t)
 	}
+}
+
+// luParUneAutreSession : une session autre que `session` lit `chaine` (bail non expire).
+func (r *Relais) luParUneAutreSession(session, chaine string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.opt.Horloge()
+	for s, l := range r.courante {
+		if s != session && l.chaine == chaine && now.Sub(l.vue) <= r.opt.Bail.TTL.Std() {
+			return true
+		}
+	}
+	return false
+}
+
+// chainesLues : les chaines qu'au moins une session lit encore (bail non expire), `chaine`
+// comprise.
+func (r *Relais) chainesLues(chaine string) map[string]struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.opt.Horloge()
+	lues := map[string]struct{}{chaine: {}}
+	for _, l := range r.courante {
+		if now.Sub(l.vue) <= r.opt.Bail.TTL.Std() {
+			lues[l.chaine] = struct{}{}
+		}
+	}
+	return lues
 }
 
 // arreterTranscodage tue ffmpeg (groupe de processus), attend sa mort, supprime le
@@ -186,8 +225,8 @@ func (r *Relais) zapper(ctx context.Context, chaine string) {
 func (r *Relais) arreterTranscodage(t *transcodage) {
 	t.arret.Do(func() {
 		r.tc.mu.Lock()
-		if r.tc.courant == t {
-			r.tc.courant = nil
+		if r.tc.actifs[t.chaine] == t {
+			delete(r.tc.actifs, t.chaine)
 		}
 		r.tc.mu.Unlock()
 		t.annule()
@@ -201,19 +240,20 @@ func (r *Relais) arreterTranscodage(t *transcodage) {
 	<-t.fini
 }
 
-// arreterTranscodageDe : fin de lecture. Sans effet si la session ne lit pas (ou plus) cette chaine.
-func (r *Relais) arreterTranscodageDe(session, chaine string) {
+// arreterTranscodageDe : fin de lecture de la derniere session qui lisait `chaine`
+// (l'appelant, FinDeLecture, l'a verifie).
+func (r *Relais) arreterTranscodageDe(chaine string) {
 	if r.tc == nil {
 		return
 	}
 	r.tc.mu.Lock()
-	cur := r.tc.courant
-	d := r.tc.demarrage
+	cur := r.tc.actifs[chaine]
+	d := r.tc.demarrages[chaine]
 	r.tc.mu.Unlock()
-	if d != nil && d.chaine == chaine && d.session == session {
+	if d != nil {
 		d.annule()
 	}
-	if cur != nil && cur.chaine == chaine && cur.session == session {
+	if cur != nil {
 		r.arreterTranscodage(cur)
 	}
 }
@@ -224,31 +264,39 @@ func (r *Relais) arreterToutTranscodage() {
 		return
 	}
 	r.tc.mu.Lock()
-	cur := r.tc.courant
+	tous := make([]*transcodage, 0, len(r.tc.actifs))
+	for _, t := range r.tc.actifs {
+		tous = append(tous, t)
+	}
 	r.tc.mu.Unlock()
-	if cur != nil {
-		r.arreterTranscodage(cur)
+	for _, t := range tous {
+		r.arreterTranscodage(t)
 	}
 }
 
 // assurerTranscodage rend le transcodage de la chaine dans ce mode et cette qualite, en le
-// lancant au besoin (et en arretant tout autre : un seul ffmpeg a la fois ; un changement de
-// qualite en cours de lecture arrete l'ancien ffmpeg avant d'en lancer un autre).
+// lancant au besoin. Les autres chaines ne sont pas touchees (un ffmpeg par chaine) ; un
+// changement de mode ou de qualite de CETTE chaine arrete son ffmpeg avant d'en lancer un autre.
 func (r *Relais) assurerTranscodage(ctx context.Context, chaine, session string, mode Mode, eco bool, bail domain.Bail) (*transcodage, error) {
 	for {
 		r.tc.mu.Lock()
-		if cur := r.tc.courant; cur != nil && cur.chaine == chaine && cur.mode == mode && cur.eco == eco && cur.vivant() {
+		if cur := r.tc.actifs[chaine]; cur != nil {
+			if cur.mode == mode && cur.eco == eco && cur.vivant() {
+				r.tc.mu.Unlock()
+				r.toucher(cur)
+				return cur, nil
+			}
 			r.tc.mu.Unlock()
-			r.toucher(cur)
-			return cur, nil
+			r.arreterTranscodage(cur)
+			continue
 		}
-		if d := r.tc.demarrage; d != nil {
-			if d.chaine == chaine && d.mode == mode && d.eco == eco {
+		if d := r.tc.demarrages[chaine]; d != nil {
+			if d.mode == mode && d.eco == eco {
 				d.attentes++
 				r.tc.mu.Unlock()
 				return r.attendreDemarrage(ctx, d)
 			}
-			d.annule() // autre chaine, autre mode ou autre qualite : on le laisse finir de se defaire
+			d.annule() // autre mode ou autre qualite : on le laisse finir de se defaire
 			r.tc.mu.Unlock()
 			select {
 			case <-d.fini:
@@ -257,12 +305,6 @@ func (r *Relais) assurerTranscodage(ctx context.Context, chaine, session string,
 				return nil, ctx.Err()
 			}
 		}
-		cur := r.tc.courant
-		if cur != nil {
-			r.tc.mu.Unlock()
-			r.arreterTranscodage(cur)
-			continue
-		}
 		// La patience (407) se compte depuis l'arrivee de la PREMIERE requete.
 		dctx, annule := context.WithTimeout(r.base, r.dureeMaxDemarrage())
 		if d, ok := ctx.Value(cleDebut{}).(time.Time); ok {
@@ -270,7 +312,7 @@ func (r *Relais) assurerTranscodage(ctx context.Context, chaine, session string,
 		}
 		dctx = context.WithValue(dctx, cleSession{}, session) // diagnostic d'occupation
 		d := &demarrage{chaine: chaine, session: session, mode: mode, eco: eco, annule: annule, fini: make(chan struct{}), attentes: 1, bail: bail}
-		r.tc.demarrage = d
+		r.tc.demarrages[chaine] = d
 		r.tc.mu.Unlock()
 		r.taches.Add(1)
 		go r.lancerDemarrage(dctx, d)
@@ -304,14 +346,14 @@ func (r *Relais) lancerDemarrage(ctx context.Context, d *demarrage) {
 	t, err := r.demarrerTranscodage(ctx, d)
 	r.tc.mu.Lock()
 	if err == nil && ctx.Err() == nil {
-		r.tc.courant = t
+		r.tc.actifs[d.chaine] = t
 		r.toucher(t)
 		t.pret.Store(true)
 	} else if err == nil {
 		err = ctx.Err()
 	}
-	if r.tc.demarrage == d {
-		r.tc.demarrage = nil
+	if r.tc.demarrages[d.chaine] == d {
+		delete(r.tc.demarrages, d.chaine)
 	}
 	r.tc.mu.Unlock()
 	if err != nil && t != nil {

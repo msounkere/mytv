@@ -73,14 +73,14 @@ func nouvellesAnticipations() *anticipations {
 	return &anticipations{enVol: map[string]*vol{}, parChaine: map[string]int{}, seul: map[string]time.Time{}}
 }
 
-// annulerAnticipationsSauf arrete les anticipations des chaines autres que `chaine` (toutes
-// si `chaine` est vide). Appele au changement de chaine : l'abonnement n'a qu'une connexion.
-func (r *Relais) annulerAnticipationsSauf(chaine string) {
+// annulerAnticipationsSauf arrete les anticipations des chaines que plus aucune session ne
+// lit (`lues`) ; `chaine` est celle que la session vient de demander.
+func (r *Relais) annulerAnticipationsSauf(chaine string, lues map[string]struct{}) {
 	r.ant.mu.Lock()
 	defer r.ant.mu.Unlock()
 	r.ant.zappee, r.ant.aZappe = chaine, true
 	for _, v := range r.ant.enVol {
-		if v.chaine != chaine {
+		if _, lue := lues[v.chaine]; !lue {
 			v.annuler()
 		}
 	}

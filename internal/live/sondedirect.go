@@ -203,13 +203,14 @@ func (r *Relais) garderVerdict(chaine string, v verdict) {
 	c[chaine] = v
 }
 
-// annulerSondesSauf coupe les sondes des AUTRES chaines : un zapping ne doit pas laisser
-// un segment de l'ancienne chaine se telecharger a cote de la nouvelle (une seule connexion).
-func (r *Relais) annulerSondesSauf(chaine string) {
+// annulerSondesSauf coupe les sondes des chaines que plus aucune session ne lit : un
+// zapping ne doit pas laisser un segment de l'ancienne chaine se telecharger a cote de la
+// nouvelle, mais la sonde d'une chaine qu'un AUTRE appareil ouvre continue.
+func (r *Relais) annulerSondesSauf(lues map[string]struct{}) {
 	r.sd.mu.Lock()
 	defer r.sd.mu.Unlock()
 	for c, v := range r.sd.vol {
-		if c != chaine {
+		if _, lue := lues[c]; !lue {
 			v.annuler()
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"mytv/internal/baux"
 	"mytv/internal/config"
 	"mytv/internal/domain"
 	"mytv/internal/remux"
@@ -722,4 +723,80 @@ func TestAmorce403NEstPasUnRefusDuCompte(t *testing.T) {
 		t.Errorf("signale comme refus du compte : %q", e)
 	}
 	b.aucunResidu(t)
+}
+
+// bancDeuxPlaces : banc de conversion dont mytv peut tenir deux connexions du fournisseur
+// (connexions_max: 2), comme en production depuis le 19/12.
+func bancDeuxPlaces(t *testing.T, formats map[string]formatTest) *bancConversion {
+	t.Helper()
+	return nouveauBancConversion(t, optionsBanc{formats: formats, ajuste: func(o *Options) {
+		g, err := baux.Nouveau(o.Bail, map[string]int{"iptva": 2}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.Baux = g
+	}})
+}
+
+// 19/12 : une box lisait TF1, Chrome ouvrait une autre chaine convertie. Chaque playlist de la
+// box etait prise pour un zapping et annulait le lancement de Chrome (« place occupee »). Un
+// appareil ne coupe plus ce que lit un AUTRE appareil.
+func TestDeuxAppareilsNeSeCoupentPas(t *testing.T) {
+	b := bancDeuxPlaces(t, map[string]formatTest{"201": formatHEVCEAC3, "202": formatH264AC3, "203": formatH264AAC})
+	if r := b.playlist("201", "s1", ""); r.Code != 200 || r.Header().Get("X-Mytv-Mode") != "video" {
+		t.Fatalf("s1 201 : HTTP %d", r.Code)
+	}
+	// s2 lit une chaine lisible telle quelle (la box) : la conversion de s1 continue.
+	if r := b.playlist("203", "s2", ""); r.Code != 200 {
+		t.Fatalf("s2 203 : HTTP %d", r.Code)
+	}
+	if n := processusDe(b.dossier); n != 1 {
+		t.Fatalf("%d ffmpeg apres la playlist d'un autre appareil (attendu : celui de s1)", n)
+	}
+	// s2 passe sur une chaine convertie : deux ffmpeg, un par chaine.
+	if r := b.playlist("202", "s2", ""); r.Code != 200 || r.Header().Get("X-Mytv-Mode") != "audio" {
+		t.Fatalf("s2 202 : HTTP %d", r.Code)
+	}
+	if n := processusDe(b.dossier); n != 2 {
+		t.Errorf("%d ffmpeg pour deux appareils sur deux chaines converties", n)
+	}
+	// Les deux continuent sans relance.
+	for _, c := range []struct{ chaine, session string }{{"201", "s1"}, {"202", "s2"}, {"201", "s1"}} {
+		if r := b.playlist(c.chaine, c.session, ""); r.Code != 200 {
+			t.Fatalf("%s %s : HTTP %d", c.session, c.chaine, r.Code)
+		}
+	}
+	if n := len(b.exe.appels("ffmpeg")); n != 2 {
+		t.Errorf("%d lancements de ffmpeg (attendu 2 : aucune relance)", n)
+	}
+	// Un zapping de s1 arrete SA chaine, que plus personne ne lit, pas celle de s2.
+	if r := b.playlist("203", "s1", ""); r.Code != 200 {
+		t.Fatalf("s1 203 : HTTP %d", r.Code)
+	}
+	if d := sousDossiers(b.dossier); len(d) != 1 || !strings.HasPrefix(d[0], "202-") {
+		t.Errorf("dossiers apres le zapping de s1 = %v (attendu : seul 202)", d)
+	}
+}
+
+// Deux appareils sur la MEME chaine convertie : un seul ffmpeg, et le zapping de l'un ne
+// coupe pas l'autre.
+func TestZappingNArretePasUneChaineEncoreLue(t *testing.T) {
+	b := bancDeuxPlaces(t, map[string]formatTest{"201": formatHEVCEAC3, "203": formatH264AAC})
+	for _, s := range []string{"s1", "s2"} {
+		if r := b.playlist("201", s, ""); r.Code != 200 {
+			t.Fatalf("%s 201 : HTTP %d", s, r.Code)
+		}
+	}
+	if r := b.playlist("203", "s1", ""); r.Code != 200 {
+		t.Fatalf("s1 203 : HTTP %d", r.Code)
+	}
+	if n := processusDe(b.dossier); n != 1 {
+		t.Fatalf("%d ffmpeg : la chaine que s2 lit encore a ete arretee", n)
+	}
+	if r := b.playlist("201", "s2", ""); r.Code != 200 {
+		t.Fatalf("s2 201 : HTTP %d", r.Code)
+	}
+	if n := len(b.exe.appels("ffmpeg")); n != 1 {
+		t.Errorf("%d lancements de ffmpeg (attendu 1)", n)
+	}
 }

@@ -204,6 +204,8 @@ func TestAnticipationAnnuleeAuZappingEtEnFin(t *testing.T) {
 	}
 	chaineSeg(t, b, "100")
 	attendreAnticip(t, "deux anticipations en vol sur 100", func() bool { return enVol() == 2 })
+	// Comme le gestionnaire de playlist : la session note sa nouvelle chaine, puis zappe.
+	b.relais.noterLecture("s1", "200")
 	b.relais.zapper(context.Background(), "200")
 	attendreAnticip(t, "anticipations de 100 annulees", func() bool {
 		a.mu.Lock()

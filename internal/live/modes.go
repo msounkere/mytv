@@ -144,8 +144,11 @@ func (r *Relais) routePlaylist(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// Direct. Un transcodage de CETTE chaine qui tourne encore (le verdict a change) s'arrete.
-	r.arreterTranscodageDe(sessionDe(req), chaine)
+	// Direct. Un transcodage de CETTE chaine qui tourne encore (le verdict a change) s'arrete,
+	// sauf si un autre appareil le lit encore (il n'a pas forcement les memes capacites).
+	if !r.luParUneAutreSession(sessionDe(req), chaine) {
+		r.arreterTranscodageDe(chaine)
+	}
 	if !obtenirPlaylist() {
 		return
 	}

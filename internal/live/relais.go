@@ -316,7 +316,6 @@ type liberateurSi interface {
 // fournisseur tout de suite SI la session la lit encore (apres un zapping l'appel
 // tardif de l'ancienne chaine ne fait rien). Idempotent, sans erreur.
 func (r *Relais) FinDeLecture(session, chaine string) {
-	r.arreterTranscodageDe(session, chaine)
 	r.mu.Lock()
 	l, ok := r.courante[session]
 	encore := ok && l.chaine == chaine
@@ -340,6 +339,11 @@ func (r *Relais) FinDeLecture(session, chaine string) {
 	r.mu.Unlock()
 	if !encore {
 		return
+	}
+	// La conversion de la chaine sert toutes les sessions qui la lisent : elle s'arrete
+	// avec la derniere.
+	if personne {
+		r.arreterTranscodageDe(chaine)
 	}
 	if b, ok := r.opt.Baux.(liberateurSi); ok {
 		b.LibererSi(r.opt.Fournisseur.ID(), session, chaine)
