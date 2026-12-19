@@ -49,35 +49,6 @@ func (r *reponseMemoire) Header() http.Header         { return r.h }
 func (r *reponseMemoire) WriteHeader(c int)           { r.statut = c }
 func (r *reponseMemoire) Write(b []byte) (int, error) { return r.corps.Write(b) }
 
-// reponseRelais : ResponseWriter qui recopie le corps d'un segment vers la box, seulement si le
-// relais repond 200 (une erreur de segment ne doit pas finir dans le flux video).
-type reponseRelais struct {
-	h       http.Header
-	statut  int
-	box     http.ResponseWriter
-	ecrits  int64
-	flusher http.Flusher
-	rc      *http.ResponseController
-}
-
-func (r *reponseRelais) Header() http.Header { return r.h }
-func (r *reponseRelais) WriteHeader(c int)   { r.statut = c }
-func (r *reponseRelais) Write(b []byte) (int, error) {
-	if r.statut == 0 {
-		r.statut = http.StatusOK
-	}
-	if r.statut != http.StatusOK {
-		return len(b), nil
-	}
-	_ = r.rc.SetWriteDeadline(time.Now().Add(tsDelaiEcriture))
-	n, err := r.box.Write(b)
-	r.ecrits += int64(n)
-	if r.flusher != nil {
-		r.flusher.Flush()
-	}
-	return n, err
-}
-
 // playlistTS : ce que le flux continu retient d'une playlist du relais.
 type playlistTS struct {
 	sequence int64
@@ -161,7 +132,8 @@ func (a *API) directTS(w http.ResponseWriter, req *http.Request, f fluxTS) {
 	flusher, _ := w.(http.Flusher)
 	rc := http.NewResponseController(w)
 	bourre := &bourreur{w: w, f: flusher, rc: rc}
-	derniere := int64(-1) // derniere sequence ecrite
+	damier := &damierTS{relais: a.opt.Live}
+	derniere := int64(-1) // derniere sequence mise dans le damier
 	echecs := 0
 	commence := false
 	debut := time.Now()
@@ -174,6 +146,19 @@ func (a *API) directTS(w http.ResponseWriter, req *http.Request, f fluxTS) {
 		a.log.Info(f.origine+" : fin du direct TS", "chaine", numero, "session", abreger(f.session),
 			"octets", octets, "duree_s", int(time.Since(debut).Seconds()))
 	}()
+	// Enregistre APRES la fin de lecture, donc execute AVANT : aucune demande du damier ne doit
+	// reprendre la place du fournisseur une fois rendue.
+	defer damier.fermer()
+	ecrire := func(corps []byte) error {
+		_ = rc.SetWriteDeadline(time.Now().Add(tsDelaiEcriture))
+		n, err := w.Write(corps)
+		octets += int64(n)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		bourre.envoye()
+		return err
+	}
 	for ctx.Err() == nil {
 		pl := &reponseMemoire{h: http.Header{}}
 		if !commence {
@@ -209,7 +194,8 @@ func (a *API) directTS(w http.ResponseWriter, req *http.Request, f fluxTS) {
 			if echecs++; echecs >= tsEchecsMax {
 				return
 			}
-			if bourre.attendre(ctx, 2*time.Second) != nil {
+			// Les segments deja en file continuent de partir pendant ce temps.
+			if damier.avancer(ctx, 2*time.Second, bourre, ecrire) != nil {
 				return
 			}
 			continue
@@ -220,6 +206,10 @@ func (a *API) directTS(w http.ResponseWriter, req *http.Request, f fluxTS) {
 			_ = rc.SetWriteDeadline(time.Now().Add(tsDelaiEcriture))
 			enTetesTS(w.Header())
 			w.WriteHeader(http.StatusOK)
+			// Les en-tetes partent tout de suite : le premier segment n'est ecrit qu'entier (damier).
+			if flusher != nil {
+				flusher.Flush()
+			}
 			commence = true
 			bourre.envoye()
 			if f.demarre != nil {
@@ -239,15 +229,7 @@ func (a *API) directTS(w http.ResponseWriter, req *http.Request, f fluxTS) {
 			if seq <= derniere {
 				continue
 			}
-			rr := &reponseRelais{h: http.Header{}, box: w, flusher: flusher, rc: rc}
-			a.opt.Live.ServeHTTP(rr, demandeRelais(ctx, seg))
-			octets += rr.ecrits
-			if ctx.Err() != nil {
-				return
-			}
-			if rr.ecrits > 0 {
-				bourre.envoye()
-			}
+			damier.ajouter(ctx, seg)
 			derniere = seq
 			nouveaux++
 		}
@@ -258,7 +240,7 @@ func (a *API) directTS(w http.ResponseWriter, req *http.Request, f fluxTS) {
 		if pause < 500*time.Millisecond {
 			pause = 500 * time.Millisecond
 		}
-		if bourre.attendre(ctx, pause) != nil {
+		if damier.avancer(ctx, pause, bourre, ecrire) != nil {
 			return
 		}
 	}
@@ -288,27 +270,34 @@ type bourreur struct {
 
 func (b *bourreur) envoye() { b.dernier = time.Now() }
 
+// bourrerSiMuet envoie un paquet nul si rien n'est parti depuis tsBourrage.
+func (b *bourreur) bourrerSiMuet() error {
+	if time.Since(b.dernier) < tsBourrage {
+		return nil
+	}
+	_ = b.rc.SetWriteDeadline(time.Now().Add(tsDelaiEcriture))
+	if _, err := b.w.Write(paquetNul); err != nil {
+		return err
+	}
+	if b.f != nil {
+		b.f.Flush()
+	}
+	b.envoye()
+	return nil
+}
+
 // attendre attend d en bourrant chaque fois qu'une seconde passe sans octet envoye.
 func (b *bourreur) attendre(ctx context.Context, d time.Duration) error {
 	fin := time.Now().Add(d)
 	for {
+		if err := b.bourrerSiMuet(); err != nil {
+			return err
+		}
 		reste := time.Until(fin)
 		if reste <= 0 {
 			return nil
 		}
-		prochain := time.Until(b.dernier.Add(tsBourrage))
-		if prochain <= 0 {
-			_ = b.rc.SetWriteDeadline(time.Now().Add(tsDelaiEcriture))
-			if _, err := b.w.Write(paquetNul); err != nil {
-				return err
-			}
-			if b.f != nil {
-				b.f.Flush()
-			}
-			b.envoye()
-			continue
-		}
-		if err := attendre(ctx, min(reste, prochain)); err != nil {
+		if err := attendre(ctx, min(reste, time.Until(b.dernier.Add(tsBourrage)))); err != nil {
 			return err
 		}
 	}

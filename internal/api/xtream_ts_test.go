@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,12 @@ type relaisDirectFaux struct {
 	bloque   chan struct{} // non nil : la playlist ne repond pas avant sa fermeture (ou l'abandon)
 	fins     []string
 	sessions map[string]bool
+	// bloquerSeg : par segment (« s104 »), nombre de PREMIERES demandes qui envoient un debut
+	// de segment puis plus rien (fournisseur bloque en plein milieu) jusqu'a leur abandon.
+	bloquerSeg map[string]int
+	essaisSeg  map[string]int
+	enVolSeg   int
+	picSeg     int // plus grand nombre de segments demandes en meme temps
 }
 
 func (r *relaisDirectFaux) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -41,10 +48,14 @@ func (r *relaisDirectFaux) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
+	if !strings.HasSuffix(req.URL.Path, ".m3u8") {
+		r.servirSegment(w, req, s)
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sessions[s] = true
-	if strings.HasSuffix(req.URL.Path, ".m3u8") {
+	{
 		if r.occupe {
 			w.Header().Set("Retry-After", "15")
 			http.Error(w, "occupe", http.StatusServiceUnavailable)
@@ -60,8 +71,34 @@ func (r *relaisDirectFaux) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		return
 	}
+}
+
+func (r *relaisDirectFaux) servirSegment(w http.ResponseWriter, req *http.Request, session string) {
 	_, nom, _ := strings.Cut(req.URL.Path, "/seg/")
-	fmt.Fprintf(w, "SEG%s;", strings.TrimPrefix(nom, "s"))
+	corps := fmt.Sprintf("SEG%s;", strings.TrimPrefix(nom, "s"))
+	r.mu.Lock()
+	r.sessions[session] = true
+	if r.essaisSeg == nil {
+		r.essaisSeg = map[string]int{}
+	}
+	r.essaisSeg[nom]++
+	bloque := r.essaisSeg[nom] <= r.bloquerSeg[nom]
+	r.enVolSeg++
+	r.picSeg = max(r.picSeg, r.enVolSeg)
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.enVolSeg--
+		r.mu.Unlock()
+	}()
+	// Comme le vrai relais : la taille est annoncee, le corps suit.
+	w.Header().Set("Content-Length", strconv.Itoa(len(corps)))
+	if bloque {
+		_, _ = io.WriteString(w, corps[:3])
+		<-req.Context().Done()
+		return
+	}
+	_, _ = io.WriteString(w, corps)
 }
 
 func (r *relaisDirectFaux) FinDeLecture(session, chaine string) {
@@ -300,5 +337,96 @@ func TestXtreamDirectTSDemarrageBorne(t *testing.T) {
 	}
 	if d := time.Since(debut); d > 3*time.Second {
 		t.Errorf("reponse apres %v", d)
+	}
+}
+
+// lireSegmentsTS lit le flux de la box jusqu'a n segments (ou le delai), en ignorant le bourrage.
+func lireSegmentsTS(t *testing.T, srv *httptest.Server, n int, delai time.Duration) []string {
+	t.Helper()
+	ctx, couper := context.WithTimeout(context.Background(), delai) // coupe aussi une lecture en cours
+	defer couper()
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/live/"+cheminIdent+"/100.ts", nil)
+	rep, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rep.Body.Close()
+	lu := bufio.NewReader(rep.Body)
+	var segs []string
+	for len(segs) < n {
+		s, err := lu.ReadString(';')
+		if err != nil {
+			break
+		}
+		if i := strings.Index(s, "SEG"); i >= 0 {
+			segs = append(segs, strings.TrimSuffix(s[i:], ";"))
+		}
+	}
+	return segs
+}
+
+// reglerDamier raccourcit les delais du damier pour le test.
+func reglerDamier(t *testing.T, relance, abandon time.Duration) {
+	t.Helper()
+	r, a, s := tsRelance, tsAbandon, tsSurveillance
+	tsRelance, tsAbandon, tsSurveillance = relance, abandon, 20*time.Millisecond
+	t.Cleanup(func() { tsRelance, tsAbandon, tsSurveillance = r, a, s })
+}
+
+// 19/12 22:54 : un segment arrete en plein milieu chez le fournisseur, deux fois de suite, figeait
+// la box jusqu'a la reconnexion. La seconde demande (une connexion neuve) le recupere : la box
+// recoit TOUS les segments, dans l'ordre, et rien d'un segment incomplet.
+func TestXtreamDirectTSSegmentBloqueRedemande(t *testing.T) {
+	reglerDamier(t, 200*time.Millisecond, time.Hour)
+	b, rel := nouveauBancTS(t)
+	rel.bloquerSeg = map[string]int{"s104": 1}
+	srv := httptest.NewServer(b.x)
+	defer srv.Close()
+	segs := lireSegmentsTS(t, srv, 4, 10*time.Second)
+	if strings.Join(segs, ",") != "SEG103,SEG104,SEG105,SEG106" {
+		t.Fatalf("segments recus : %v (attendu 103 a 106, 104 recupere par la seconde demande)", segs)
+	}
+	rel.mu.Lock()
+	defer rel.mu.Unlock()
+	if rel.essaisSeg["s104"] != 2 {
+		t.Errorf("%d demandes de s104, attendu 2", rel.essaisSeg["s104"])
+	}
+}
+
+// Un segment que les deux demandes n'obtiennent pas est saute des qu'un suivant est pret : la box
+// perd ce segment au lieu de rester figee.
+func TestXtreamDirectTSSegmentPerduSaute(t *testing.T) {
+	reglerDamier(t, 100*time.Millisecond, 400*time.Millisecond)
+	b, rel := nouveauBancTS(t)
+	rel.bloquerSeg = map[string]int{"s104": 2}
+	srv := httptest.NewServer(b.x)
+	defer srv.Close()
+	debut := time.Now()
+	segs := lireSegmentsTS(t, srv, 3, 10*time.Second)
+	if strings.Join(segs, ",") != "SEG103,SEG105,SEG106" {
+		t.Fatalf("segments recus : %v (attendu 104 saute)", segs)
+	}
+	if d := time.Since(debut); d > 3*time.Second {
+		t.Errorf("saut en %s : attendu peu apres le delai d'abandon", d)
+	}
+}
+
+// Les segments sont demandes en parallele, mais jamais plus de tsParallele a la fois (plus une
+// seconde demande pour la tete) : chaque demande occupe une connexion chez le fournisseur.
+func TestXtreamDirectTSParalleleBorne(t *testing.T) {
+	reglerDamier(t, 150*time.Millisecond, 300*time.Millisecond)
+	b, rel := nouveauBancTS(t)
+	rel.bloquerSeg = map[string]int{"s103": 2, "s104": 2, "s105": 2}
+	srv := httptest.NewServer(b.x)
+	defer srv.Close()
+	// Rien n'aboutit (le vrai relais abandonne au bout de reseau.delai_segment) : la box ne recoit
+	// que du bourrage pendant les trois secondes de lecture.
+	if segs := lireSegmentsTS(t, srv, 1, 3*time.Second); len(segs) != 0 {
+		t.Fatalf("segments recus : %v", segs)
+	}
+	rel.mu.Lock()
+	defer rel.mu.Unlock()
+	if rel.picSeg < 2 || rel.picSeg > tsParallele+1 {
+		t.Errorf("%d segments demandes en meme temps, attendu entre 2 et %d", rel.picSeg, tsParallele+1)
 	}
 }
