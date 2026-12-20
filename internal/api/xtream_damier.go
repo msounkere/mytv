@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"sync"
@@ -59,11 +60,15 @@ type caseTS struct {
 	complet bool
 }
 
-// damierTS : la file des segments a ecrire, dans l'ordre de la playlist.
+// damierTS : la file des segments a ecrire, dans l'ordre de la playlist. Les relances, sauts
+// et pertes sont journalises (origine, chaine) : ce sont les traces d'un fournisseur qui flanche.
 type damierTS struct {
-	relais http.Handler
-	file   []*caseTS
-	taches sync.WaitGroup
+	relais  http.Handler
+	journal *slog.Logger
+	origine string // « xtream », « cast »
+	chaine  string
+	file    []*caseTS
+	taches  sync.WaitGroup
 }
 
 // ajouter met un segment en file ; il est demande des qu'une place se libere (lancer).
@@ -121,12 +126,13 @@ func (d *damierTS) demander(c *caseTS) {
 }
 
 // relancer redemande le segment une seule fois, s'il n'est pas encore arrive.
-func (d *damierTS) relancer(c *caseTS) {
+func (d *damierTS) relancer(c *caseTS, attente time.Duration) {
 	c.mu.Lock()
 	ok := !c.relance && !c.termine
 	c.relance = true
 	c.mu.Unlock()
 	if ok {
+		d.journal.Info(d.origine+" : segment redemande", "chaine", d.chaine, "attente_ms", attente.Milliseconds())
 		d.demander(c)
 	}
 }
@@ -164,10 +170,12 @@ func (d *damierTS) avancer(ctx context.Context, duree time.Duration, b *bourreur
 		select {
 		case <-tete.fini:
 			d.retirerTete()
-			if tete.complet {
-				if err := ecrire(tete.corps); err != nil {
-					return err
-				}
+			if !tete.complet {
+				d.journal.Warn(d.origine+" : segment perdu", "chaine", d.chaine)
+				continue
+			}
+			if err := ecrire(tete.corps); err != nil {
+				return err
 			}
 			continue
 		case <-ctx.Done():
@@ -181,9 +189,10 @@ func (d *damierTS) avancer(ctx context.Context, duree time.Duration, b *bourreur
 		attente := time.Since(tete.debut)
 		tete.mu.Unlock()
 		if attente >= tsRelance {
-			d.relancer(tete)
+			d.relancer(tete, attente)
 		}
 		if attente >= tsAbandon && d.pretApres() {
+			d.journal.Warn(d.origine+" : segment saute", "chaine", d.chaine, "attente_ms", attente.Milliseconds())
 			d.retirerTete()
 			continue
 		}

@@ -132,7 +132,7 @@ func (a *API) directTS(w http.ResponseWriter, req *http.Request, f fluxTS) {
 	flusher, _ := w.(http.Flusher)
 	rc := http.NewResponseController(w)
 	bourre := &bourreur{w: w, f: flusher, rc: rc}
-	damier := &damierTS{relais: a.opt.Live}
+	damier := &damierTS{relais: a.opt.Live, journal: a.log, origine: f.origine, chaine: numero}
 	derniere := int64(-1) // derniere sequence mise dans le damier
 	echecs := 0
 	commence := false

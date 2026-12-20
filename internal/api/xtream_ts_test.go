@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -27,6 +28,7 @@ type relaisDirectFaux struct {
 	bloque   chan struct{} // non nil : la playlist ne repond pas avant sa fermeture (ou l'abandon)
 	fins     []string
 	sessions map[string]bool
+	journal  journalTS // journal de l'API (relances, sauts, pertes du damier)
 	// bloquerSeg : par segment (« s104 »), nombre de PREMIERES demandes qui envoient un debut
 	// de segment puis plus rien (fournisseur bloque en plein milieu) jusqu'a leur abandon.
 	bloquerSeg map[string]int
@@ -101,6 +103,24 @@ func (r *relaisDirectFaux) servirSegment(w http.ResponseWriter, req *http.Reques
 	_, _ = io.WriteString(w, corps)
 }
 
+// journalTS : journal partage entre le gestionnaire (qui ecrit) et le test (qui lit).
+type journalTS struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (j *journalTS) Write(p []byte) (int, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.b.Write(p)
+}
+
+func (j *journalTS) String() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.b.String()
+}
+
 func (r *relaisDirectFaux) FinDeLecture(session, chaine string) {
 	r.mu.Lock()
 	r.fins = append(r.fins, chaine)
@@ -117,6 +137,7 @@ func nouveauBancTS(t *testing.T) (*bancXtream, *relaisDirectFaux) {
 		o.Lecture = l
 		o.Live = rel
 		o.FinLive = rel
+		o.Journal = slog.New(slog.NewTextHandler(&rel.journal, nil))
 	})
 	rel.auth = b.svc.AuthentifierLecture
 	st.chaines = []domain.Chaine{{ID: "a:100", FournisseurID: "a", Numero: "100", Nom: "FR - TF1", CategorieID: "10"}}
@@ -391,6 +412,9 @@ func TestXtreamDirectTSSegmentBloqueRedemande(t *testing.T) {
 	if rel.essaisSeg["s104"] != 2 {
 		t.Errorf("%d demandes de s104, attendu 2", rel.essaisSeg["s104"])
 	}
+	if j := rel.journal.String(); strings.Count(j, "segment redemande") != 1 || strings.Contains(j, "segment saute") {
+		t.Errorf("journal : %s", j)
+	}
 }
 
 // Un segment que les deux demandes n'obtiennent pas est saute des qu'un suivant est pret : la box
@@ -408,6 +432,9 @@ func TestXtreamDirectTSSegmentPerduSaute(t *testing.T) {
 	}
 	if d := time.Since(debut); d > 3*time.Second {
 		t.Errorf("saut en %s : attendu peu apres le delai d'abandon", d)
+	}
+	if j := rel.journal.String(); !strings.Contains(j, "segment saute") || !strings.Contains(j, "chaine=100") {
+		t.Errorf("le saut n'est pas journalise : %s", j)
 	}
 }
 
